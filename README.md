@@ -405,7 +405,9 @@ Cursor stores messages in `cursorDiskKV` bubble rows in its global SQLite
 database. The importer supports workspace `composer.composerData` indexes
 (Cursor 2.6 and earlier) and the central `composer.composerHeaders` index
 (Cursor 3.0 and later). It captures up to 4,000 characters of user/assistant text
-per bubble and excludes tool-only bubbles and internal tool/code fields. Missing
+per bubble and excludes tool-only bubbles and internal tool/code fields. Chats
+opened with no folder (Cursor's `empty-window` workspace) are skipped, like Claude
+transcripts without a working directory. Missing
 tables, index keys, or required conversation data produce an explicit
 `unsupported format for cursor` error.
 

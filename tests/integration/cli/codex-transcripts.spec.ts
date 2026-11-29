@@ -237,3 +237,21 @@ describe("Codex CLI transcript capture", () => {
     expect(memories()).toHaveLength(1);
   });
 });
+
+describe("Codex CLI records added since the format was first read", () => {
+  it("imports a rollout with world_state, token usage, tool list and configuration records", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
+    const records = fixture(original).trim().split("\n");
+    const at = "2026-10-17T10:00:00.500Z";
+    records.splice(1, 0,
+      JSON.stringify({ timestamp: at, ordinal: 1, type: "world_state", payload: { full: true, state: {} } }),
+      JSON.stringify({ timestamp: at, ordinal: 2, type: "token_usage_record", payload: { thread_id: "t", usage: {} } }),
+      JSON.stringify({ timestamp: at, ordinal: 3, type: "response_item", payload: { type: "additional_tools", id: "x", role: "developer", tools: [] } }),
+      JSON.stringify({ timestamp: at, ordinal: 4, type: "response_item", payload: { type: "configuration_update", reasoning: {} } }));
+    put(original, records.join("\n") + "\n");
+    expect(await sweepTranscripts(context, { transcriptsDir: root })).toMatchObject({ sessionsImported: 1, errors: 0 });
+    expect(events().map(event => event.event_type)).toEqual([
+      "message:user", "message:assistant", "tool_use:exec_command", "message:assistant",
+    ]);
+  });
+});
