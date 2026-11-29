@@ -237,3 +237,38 @@ describe("retroactive transcript capture", () => {
     } finally { child.kill("SIGKILL"); }
   });
 });
+
+describe("Claude Code metadata records", () => {
+  // Shapes copied from current Claude Code transcripts, values replaced.
+  const header = (sessionId: string) => [
+    { type: "mode", mode: "default", sessionId },
+    { type: "permission-mode", permissionMode: "default", sessionId },
+    { type: "session-owner", accountUuid: "a", organizationUuid: "o", sessionId },
+    { type: "ai-title", aiTitle: "Storage choice", sessionId },
+  ].map(item => JSON.stringify(item) + "\n").join("");
+
+  it("imports a transcript that carries current and future metadata records", async () => {
+    vi.spyOn(globalThis, "fetch").mockRejectedValue(new Error("offline"));
+    writeFileSync(join(root, "encoded-project", "session-1.jsonl"), header("session-1")
+      + JSON.stringify({ type: "api-request-blob", sessionId: "session-1", message: { content: "Raw request, not a turn" } }) + "\n"
+      + JSON.stringify({ type: "a-record-type-added-later", sessionId: "session-1", detail: { any: "shape" } }) + "\n"
+      + transcript());
+    expect(await sweepTranscripts(context, { transcriptsDir: root })).toMatchObject({ sessionsImported: 1, errors: 0 });
+    expect(events()).toHaveLength(3);
+    expect(events().map(event => event.payload_json).join("\n")).not.toContain("Raw request");
+  });
+
+  it("skips a session that so far holds only its opening metadata", async () => {
+    writeFileSync(join(root, "encoded-project", "session-2.jsonl"), header("session-2"));
+    expect(await sweepTranscripts(context, { transcriptsDir: root })).toMatchObject({ filesFound: 1, skipped: 1, errors: 0 });
+  });
+
+  it("still reports a Codex rollout claimed as Claude Code", async () => {
+    const diagnostic = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    writeFileSync(join(root, "encoded-project", "rollout.jsonl"), JSON.stringify({
+      timestamp: "2026-10-17T10:00:00.000Z", type: "session_meta", payload: { id: "codex-session", cwd },
+    }) + "\n");
+    expect(await sweepTranscripts(context, { transcriptsDir: root, host: "claude-code" })).toMatchObject({ errors: 1 });
+    expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("unsupported format for claude-code"));
+  });
+});

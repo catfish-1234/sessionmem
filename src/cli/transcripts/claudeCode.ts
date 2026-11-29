@@ -5,6 +5,10 @@ import { createdAt, object, unsupported, type Transcript, type TranscriptRecord 
 const METADATA_TYPES = new Set([
   "file-history-snapshot", "queue-operation", "summary", "system", "progress",
   "last-prompt", "pr-link", "custom-title", "agent-name", "agent-color",
+  "mode", "permission-mode", "session-owner", "attachment", "ai-title", "tools-used",
+  "file-history-delta", "relocated", "derived-from", "cost-state", "bridge-session",
+  "api-request", "api-request-shape", "api-request-blob", "atis-latch",
+  "data-flow-records", "data-flow-incomplete",
 ]);
 
 export function isClaudeRecord(record: Record<string, unknown>): boolean {
@@ -12,10 +16,23 @@ export function isClaudeRecord(record: Record<string, unknown>): boolean {
     || METADATA_TYPES.has(String(record.type));
 }
 
+/**
+ * A record Claude Code adds to a transcript besides the conversation, including types newer
+ * than this list. Claude Code adds such types often, and refusing the whole transcript for one
+ * stopped capture for every session until sessionmem learned its name. A Codex rollout record
+ * (an envelope with a `payload`) is not one, so a wrong host claim is still reported.
+ */
+function isClaudeMetadata(record: Record<string, unknown>): boolean {
+  return typeof record.type === "string" && /^[a-z][a-z0-9-]*$/.test(record.type)
+    && record.type !== "user" && record.type !== "assistant" && !("payload" in record);
+}
+
 export function parseClaudeTranscript(path: string, records: TranscriptRecord[]): Transcript {
   const result: Transcript = { host: "claude-code", sessionId: basename(path, ".jsonl"), events: [], malformed: false };
   for (const { value: record, line } of records) {
-    if (!isClaudeRecord(record)) unsupported(result.host, `unrecognized record on line ${line + 1}`);
+    if (!isClaudeRecord(record) && !isClaudeMetadata(record)) {
+      unsupported(result.host, `unrecognized record on line ${line + 1}`);
+    }
     if (!result.cwd && typeof record.cwd === "string" && record.cwd.trim()) result.cwd = record.cwd;
     // Claude subagent files reuse the parent's session ID.
     if (!basename(path).startsWith("agent-") && typeof record.sessionId === "string") {

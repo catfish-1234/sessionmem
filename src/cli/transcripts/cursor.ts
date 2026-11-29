@@ -154,13 +154,13 @@ export async function readCursorTranscripts(path: string): Promise<Transcript[]>
     const headers = hasHeadersTable ? item(db, "composer.composerHeaders") : undefined;
     // Materialize only the relevant rows, one value at a time. Large tool and
     // code fields are discarded immediately rather than retained in memory.
-    const metadata = new Map<string, JsonObject>();
+    // Composer metadata stays raw until a composer index names it: Cursor also keeps rows that
+    // are no conversation, such as `composerData:empty-state-draft` with a NULL value.
+    const metadata = new Map<string, unknown>();
     const bubbles = new Map<string, { id: string; message: ReturnType<typeof parseBubble> }[]>();
     for (const row of db.prepare("SELECT key, value FROM cursorDiskKV WHERE key GLOB 'composerData:*' OR key GLOB 'bubbleId:*' ORDER BY key").iterate() as Iterable<{ key: string; value: unknown }>) {
       if (row.key.startsWith("composerData:")) {
-        const data = object(json(row.value, row.key));
-        if (!data) unsupported("cursor", `invalid ${row.key}`);
-        metadata.set(row.key.slice("composerData:".length), data);
+        metadata.set(row.key.slice("composerData:".length), row.value);
       } else {
         const parts = row.key.split(":");
         if (parts.length !== 3 || !parts[1] || !parts[2]) unsupported("cursor", `invalid bubble key ${row.key}`);
@@ -182,7 +182,11 @@ export async function readCursorTranscripts(path: string): Promise<Transcript[]>
   let foundIndex = global.headers !== undefined;
   if (foundIndex) {
     for (const composer of composers(global.headers, "composer.composerHeaders")) {
-      add(composer, workspacePath(object(composer.workspaceIdentifier)?.uri));
+      const workspace = object(composer.workspaceIdentifier);
+      // Cursor files a chat opened with no folder under its "empty-window" workspace. With no
+      // project to file it under, it is skipped like a Claude transcript without a cwd.
+      if (workspace?.id === "empty-window" && workspace.uri === undefined) continue;
+      add(composer, workspacePath(workspace?.uri));
     }
   }
   const workspaces = join(dirname(dirname(path)), "workspaceStorage");
@@ -202,6 +206,10 @@ export async function readCursorTranscripts(path: string): Promise<Transcript[]>
       return item(db, "composer.composerData");
     });
     if (legacy === undefined) continue;
+    // Cursor 3 keeps the list in the central composer.composerHeaders and leaves only selection
+    // state and its migration flags (hasMigratedComposerData, hasMigratedMultipleComposers) here.
+    const stub = object(legacy);
+    if (stub && stub.allComposers === undefined && Object.keys(stub).some(key => key.startsWith("hasMigrated"))) continue;
     foundIndex = true;
     const entries = composers(legacy, "composer.composerData");
     if (!entries.length) continue;
@@ -220,8 +228,9 @@ export async function readCursorTranscripts(path: string): Promise<Transcript[]>
 
   const transcripts: Transcript[] = [];
   for (const [sessionId, cwd] of index) {
-    const metadata = global.metadata.get(sessionId);
-    if (!metadata) unsupported("cursor", `missing composerData:${sessionId}`);
+    if (!global.metadata.has(sessionId)) unsupported("cursor", `missing composerData:${sessionId}`);
+    const metadata = object(json(global.metadata.get(sessionId), `composerData:${sessionId}`));
+    if (!metadata) unsupported("cursor", `invalid composerData:${sessionId}`);
     const headers = metadata.fullConversationHeadersOnly ?? metadata.conversation;
     if (headers !== undefined && !Array.isArray(headers)) unsupported("cursor", `invalid conversation headers for ${sessionId}`);
     const order = new Map<string, number>();

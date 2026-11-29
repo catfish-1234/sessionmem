@@ -9,6 +9,21 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ### Fixed
 
+- Automatic capture works again with current Claude Code, Codex and Cursor, which had each
+  added records that made sessionmem refuse every transcript as an unsupported format, so no
+  session was captured and `sessionmem doctor` failed all three transcript checks.
+  - Claude Code transcripts now open with records such as `mode`, `permission-mode`,
+    `session-owner` and `ai-title`, and carry others (`attachment`, `api-request`, ...)
+    between turns. These are read as metadata and skipped, and so is any lowercase record
+    type Claude Code adds later, rather than failing the file. User and assistant messages
+    are still checked strictly, and a Codex rollout passed as Claude Code is still refused.
+  - Codex rollouts carry `world_state` and `token_usage_record` records and
+    `additional_tools` and `configuration_update` items, which are now known and skipped.
+  - Cursor 3 lists chats opened with no folder under an `empty-window` workspace, and keeps
+    a `composerData:empty-state-draft` row with no value. Those chats have no project to
+    file them under and are skipped, like a Claude transcript without a working directory.
+    A workspace whose own composer index now only records that it moved to Cursor's central
+    index is read past instead of refused.
 - The release workflow waits for npm to serve a new version (up to 20 minutes) before
   listing it in the MCP Registry, and retries while the registry cannot see it yet. npm
   holds a just-published version for an automated review before serving it, so 2.3.1's
