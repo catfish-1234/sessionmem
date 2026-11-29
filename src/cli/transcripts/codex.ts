@@ -85,10 +85,11 @@ export function parseCodexTranscript(_path: string, records: TranscriptRecord[])
           ...buildFunctionCallEvent(payload.name, input, payload.call_id, result.cwd), createdAt: createdAt(record.timestamp),
         });
       } else if (!["reasoning", "function_call_output", "custom_tool_call", "custom_tool_call_output",
-        "web_search_call", "local_shell_call", "compaction", "agent_message"].includes(payload.type)) {
+        "web_search_call", "local_shell_call", "compaction", "agent_message", "additional_tools",
+        "configuration_update"].includes(payload.type)) {
         unsupported(result.host, `unrecognized response_item type ${payload.type} on line ${line + 1}`);
       }
-    } else if (!["event_msg", "turn_context", "compacted"].includes(record.type)) {
+    } else if (!["event_msg", "turn_context", "compacted", "world_state", "token_usage_record"].includes(record.type)) {
       unsupported(result.host, `unrecognized record type ${record.type} on line ${line + 1}`);
     }
   }

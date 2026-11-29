@@ -262,3 +262,45 @@ describe("Cursor SQLite transcripts", () => {
     expect(events()).toHaveLength(2);
   });
 });
+
+describe("Cursor rows that are not conversations", () => {
+  it("ignores a composerData row no composer index names, such as the empty-state draft", async () => {
+    const db = fixture();
+    db.prepare("INSERT INTO cursorDiskKV (key, value) VALUES (?, NULL)").run("composerData:empty-state-draft");
+    expect(await sweep()).toMatchObject({ sessionsImported: 1, errors: 0 });
+    expect(events()).toHaveLength(2);
+  });
+
+  it("still reports an indexed composer whose composerData is not JSON", async () => {
+    const db = fixture();
+    db.prepare("UPDATE cursorDiskKV SET value = NULL WHERE key = ?").run("composerData:composer-1");
+    const diagnostic = vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    expect(await sweep()).toMatchObject({ errors: 1, sessionsImported: 0 });
+    expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("unsupported format for cursor: composerData:composer-1 is not JSON text"));
+  });
+});
+
+describe("Cursor 3 composer indexes", () => {
+  it("skips chats opened with no folder, which Cursor files under its empty-window workspace", async () => {
+    const db = fixture();
+    put(db, "ItemTable", "composer.composerHeaders", { allComposers: [
+      { composerId: "composer-1", workspaceIdentifier: { uri: { fsPath: cwd } } },
+      { composerId: "empty-state-draft", isDraft: true, workspaceIdentifier: { id: "empty-window" } },
+    ] });
+    db.prepare("INSERT INTO cursorDiskKV (key, value) VALUES (?, NULL)").run("composerData:empty-state-draft");
+    expect(await sweep()).toMatchObject({ sessionsImported: 1, errors: 0 });
+    expect(events()).toHaveLength(2);
+  });
+
+  it("reads past a workspace index that only says it was migrated to the central headers", async () => {
+    fixture();
+    const index = database(join(user, "workspaceStorage", "migrated", "state.vscdb"));
+    index.exec("CREATE TABLE ItemTable (key TEXT PRIMARY KEY, value BLOB)");
+    put(index, "ItemTable", "composer.composerData", {
+      selectedComposerIds: ["composer-1"], lastFocusedComposerIds: ["composer-1"],
+      hasMigratedComposerData: false, hasMigratedMultipleComposers: true,
+    });
+    expect(await sweep()).toMatchObject({ sessionsImported: 1, errors: 0 });
+    expect(events()).toHaveLength(2);
+  });
+});
