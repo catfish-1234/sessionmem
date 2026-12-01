@@ -92,10 +92,12 @@ export async function ingestHookCommand(ctx?: CliContext): Promise<void> {
       const cmd = typeof payload.tool_input?.command === "string"
         ? payload.tool_input.command
         : "";
-      const commitMatch = cmd.match(/git\s+commit[^|&;]*(?:-m\s+['"]([^'"]+)['"]|--message=?['"]([^'"]+)['"])/);
+      // The first -m is the subject; later ones are body paragraphs or trailers
+      // such as "Co-Authored-By:", which agents add to nearly every commit.
+      const commitMatch = cmd.match(/git\s+commit\b[^|&;]*?\s(?:-[a-zA-Z]*m|--message)(?:=|\s*)(['"])(.*?)\1/);
       if (commitMatch) {
-        const message = (commitMatch[1] ?? commitMatch[2] ?? "").trim();
-        if (message) {
+        const message = commitMatch[2].trim();
+        if (message && !/^[a-z][a-z-]*-by:\s/i.test(message)) {
           await context.service.call("storeMemory", {
             projectId,
             sessionId,

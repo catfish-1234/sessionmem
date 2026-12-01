@@ -35,6 +35,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   Windows' on PATH, which rejected `/USER` and stopped setup with
   `whoami: extra operand '/USER'`. sessionmem now runs `whoami.exe` and `schtasks.exe` from
   System32, so the shell's PATH does not decide which program answers.
+- The Claude Code hook that saves `git commit` messages as decisions now saves the subject,
+  the first `-m`. It took the last one, so commits made by coding agents, which add
+  `-m "Co-Authored-By: …"`, were saved as "Git commit: Co-Authored-By: …" and recalled as
+  decisions. Messages that are only a trailer (`…-by:`) are skipped, an apostrophe no longer
+  cuts a double-quoted message short, and `-am "…"` is read too.
 
 ## [2.3.2] - 2026-11-28
 
