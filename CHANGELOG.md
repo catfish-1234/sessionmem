@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.3] - 2026-11-30
+
 ### Security
 
 - On Windows, the Claude Code hooks that `sessionmem install` wrote from 1.2.0 through
