@@ -23,6 +23,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   starts it after the upgrade, and notes this in `logs/mcp.log`; `sessionmem install` also
   replaces them. `sessionmem doctor` fails any hook that still starts with `cmd /c` and says
   why, and `sessionmem uninstall` now removes those hooks too.
+- The lockfile pins cross-spawn 7.1.2, the fix for GHSA-ghv9-86vm-4v8m (command injection
+  on Windows when spawning batch files). The MCP SDK uses it when `sessionmem doctor`
+  starts the configured `cmd /c sessionmem run` command. New installs already resolve the
+  fixed version.
 
 ### Fixed
 
