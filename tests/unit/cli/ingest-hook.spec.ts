@@ -112,3 +112,29 @@ describe("ingestHookCommand (PostToolUse auto-ingest)", () => {
     }
   });
 });
+
+describe("ingestHookCommand: git commit decisions", () => {
+  async function commitMemories(command: string): Promise<string[]> {
+    const ctx = await createTestCliContext();
+    try {
+      await runHook(ctx, { tool_name: "Bash", session_id: "commit-session", cwd: "/work/proj", tool_input: { command } });
+      return (ctx.db.prepare("SELECT content FROM memories WHERE source_adapter = 'sessionmem-hook' ORDER BY content").all() as Array<{ content: string }>)
+        .map(row => row.content);
+    } finally {
+      ctx.cleanup?.();
+    }
+  }
+
+  it("records the subject, not a Co-Authored-By trailer given as a later -m", async () => {
+    expect(await commitMemories('git commit -q -m "Use SQLite for the ledger" -m "Co-Authored-By: Claude <noreply@anthropic.com>"'))
+      .toEqual(["Git commit: Use SQLite for the ledger"]);
+  });
+
+  it("records nothing when the only message is a trailer", async () => {
+    expect(await commitMemories('git commit -m "Signed-off-by: A Person <a@example.com>"')).toEqual([]);
+  });
+
+  it("keeps an apostrophe inside a double-quoted message and reads -am", async () => {
+    expect(await commitMemories(`git commit -am "Don't retry failed uploads"`)).toEqual(["Git commit: Don't retry failed uploads"]);
+  });
+});
