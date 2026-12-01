@@ -7,6 +7,28 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Security
+
+- On Windows, the Claude Code hooks that `sessionmem install` wrote from 1.2.0 through
+  2.3.2 could run text from a session as Windows commands. They were written as
+  `cmd /c sessionmem …`, but Claude Code runs hooks through Git Bash, which rewrites `/c`
+  into the path `C:/`. cmd then started as an interactive shell and read the hook's input,
+  the JSON of each tool call with its command and output, as commands. A file, web page
+  or command output containing a quote followed by `&` and a command could therefore run
+  that command, and sessionmem itself never ran from these hooks. Hooks are now plain
+  `sessionmem …` on every platform, which Git Bash, cmd and PowerShell all resolve to the
+  npm shim. **Windows users: run `sessionmem install` again after upgrading** to replace
+  the old hooks; `sessionmem doctor` fails any hook that still starts with `cmd /c` and
+  says so, and `sessionmem uninstall` now removes those hooks too.
+
+### Fixed
+
+- `sessionmem install` and `sessionmem autostart enable` can set up login capture on Windows
+  when run from Git Bash, MSYS2 or Cygwin. Those shells put their own `whoami` ahead of
+  Windows' on PATH, which rejected `/USER` and stopped setup with
+  `whoami: extra operand '/USER'`. sessionmem now runs `whoami.exe` and `schtasks.exe` from
+  System32, so the shell's PATH does not decide which program answers.
+
 ## [2.3.2] - 2026-11-28
 
 ### Fixed
