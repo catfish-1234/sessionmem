@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- Imported Claude Code sessions no longer treat text that Claude Code wrote into user turns
+  as something the user said. Reminders (`<system-reminder>`), background-task notices
+  (`<task-notification>`), the caveat and output around commands run locally, and meta
+  messages such as usage-limit notices and loaded skill text are left out, so session
+  summaries stop opening with "actions - <local-command-caveat>…". Text the user typed
+  next to a reminder is kept. Sessions already imported are re-read when they next change.
+
 ## [2.3.3] - 2026-11-30
 
 ### Security

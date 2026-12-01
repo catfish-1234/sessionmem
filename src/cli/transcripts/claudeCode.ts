@@ -27,6 +27,10 @@ function isClaudeMetadata(record: Record<string, unknown>): boolean {
     && record.type !== "user" && record.type !== "assistant" && !("payload" in record);
 }
 
+// Claude Code writes these into user turns: reminders, background-task notices and
+// the caveat and output around commands the user ran locally.
+const HOST_BLOCKS = /<(system-reminder|task-notification|local-command-caveat|local-command-stdout|local-command-stderr)>[\s\S]*?<\/\1>/g;
+
 export function parseClaudeTranscript(path: string, records: TranscriptRecord[]): Transcript {
   const result: Transcript = { host: "claude-code", sessionId: basename(path, ".jsonl"), events: [], malformed: false };
   for (const { value: record, line } of records) {
@@ -39,6 +43,8 @@ export function parseClaudeTranscript(path: string, records: TranscriptRecord[])
       result.sessionId = record.sessionId;
     }
     if (record.type !== "user" && record.type !== "assistant") continue;
+    // Usage-limit notices, loaded skill text and image notes; the user wrote none of them.
+    if (record.type === "user" && record.isMeta === true) continue;
     const content = object(record.message)?.content;
     if (typeof content !== "string" && !Array.isArray(content)) {
       unsupported(result.host, `invalid message content on line ${line + 1}`);
@@ -58,9 +64,10 @@ export function parseClaudeTranscript(path: string, records: TranscriptRecord[])
         });
       } else if (block.type === "text") {
         if (typeof block.text !== "string") unsupported(result.host, `invalid text on line ${line + 1}`);
-        if (block.text.trim()) result.events.push({
+        const text = record.type === "user" ? block.text.replace(HOST_BLOCKS, "").trim() : block.text;
+        if (text.trim()) result.events.push({
           id: `${key}-${blockIndex}`, eventType: `message:${record.type}`, createdAt: timestamp,
-          payloadJson: JSON.stringify({ text: block.text.slice(0, 4000) }),
+          payloadJson: JSON.stringify({ text: text.slice(0, 4000) }),
         });
       } else if (!["tool_result", "image", "document", "thinking", "redacted_thinking",
         "server_tool_use", "web_search_tool_result", "web_fetch_tool_result"].includes(String(block.type))) {
