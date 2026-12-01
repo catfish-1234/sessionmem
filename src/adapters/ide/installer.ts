@@ -1,3 +1,5 @@
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+
 // Claude Code runs hook commands through a shell: Git Bash on Windows, sh elsewhere.
 // A bare `sessionmem …` resolves to npm's shim in Git Bash, cmd and PowerShell alike.
 // Never wrap hooks in `cmd /c`: Git Bash rewrites `/c` into the path `C:/`, so cmd
@@ -40,6 +42,33 @@ const DEFAULT_HOOK_EVENT = "SessionStart";
 interface ClaudeHookEntry {
   matcher?: string;
   hooks?: Array<{ type?: string; command?: string; timeout?: number }>;
+}
+
+/**
+ * Rewrite sessionmem hooks that older Windows installs wrote as `cmd /c sessionmem …`
+ * to the plain form, leaving every other hook and setting as it is. Upgrading the
+ * package does not rerun install, so the MCP server calls this at startup.
+ * Returns the hook events that were rewritten.
+ */
+export function repairLegacyClaudeHooks(settingsPath: string): string[] {
+  if (!existsSync(settingsPath)) return [];
+  const config = IDEInstaller.parseJsonc(readFileSync(settingsPath, "utf8"));
+  const hooks = config.hooks && typeof config.hooks === "object" ? config.hooks as Record<string, unknown> : {};
+  const repaired: string[] = [];
+  for (const [event, entries] of Object.entries(hooks)) {
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries as ClaudeHookEntry[]) {
+      for (const hook of Array.isArray(entry?.hooks) ? entry.hooks : []) {
+        const plain = typeof hook?.command === "string" ? hook.command.replace(LEGACY_WINDOWS_HOOK_PREFIX, "") : "";
+        if (plain !== hook?.command && /^sessionmem\s/.test(plain)) {
+          hook.command = plain;
+          if (!repaired.includes(event)) repaired.push(event);
+        }
+      }
+    }
+  }
+  if (repaired.length) writeFileSync(settingsPath, JSON.stringify(config, null, 2), "utf-8");
+  return repaired;
 }
 
 /** Recognize our bare/Windows hook forms, including stale command arguments. */
