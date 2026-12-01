@@ -1,10 +1,11 @@
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import { checkHooks } from "../../../src/adapters/diagnostics.js";
 import {
   IDEInstaller,
+  repairLegacyClaudeHooks,
   SESSIONMEM_HOOK_COMMAND,
   SESSIONMEM_POST_TOOL_HOOK_COMMAND,
   SESSIONMEM_POST_TOOL_MATCHER,
@@ -45,5 +46,46 @@ describe("Claude Code hook commands", () => {
     } finally {
       rmSync(dir, { recursive: true, force: true });
     }
+  });
+});
+
+describe("repairLegacyClaudeHooks (run at MCP server start)", () => {
+  function withSettings(content: string | undefined, check: (path: string) => void) {
+    const dir = mkdtempSync(join(tmpdir(), "sessionmem-hook-repair-"));
+    try {
+      const path = join(dir, "settings.json");
+      if (content !== undefined) writeFileSync(path, content);
+      check(path);
+    } finally {
+      rmSync(dir, { recursive: true, force: true });
+    }
+  }
+
+  it("rewrites only sessionmem's cmd /c hooks and keeps everything else", () => {
+    const before = { model: "opus", hooks: {
+      SessionStart: [{ hooks: [{ type: "command", command: legacy(SESSIONMEM_HOOK_COMMAND) }, { type: "command", command: "cmd /c my-own-script" }] }],
+      PostToolUse: [{ matcher: SESSIONMEM_POST_TOOL_MATCHER, hooks: [{ type: "command", command: legacy(SESSIONMEM_POST_TOOL_HOOK_COMMAND), timeout: 30 }] }],
+      Stop: [{ hooks: [{ type: "command", command: "notify-send done" }] }],
+    } };
+    withSettings(JSON.stringify(before), path => {
+      expect(repairLegacyClaudeHooks(path)).toEqual(["SessionStart", "PostToolUse"]);
+      expect(JSON.parse(readFileSync(path, "utf8"))).toEqual({ model: "opus", hooks: {
+        SessionStart: [{ hooks: [{ type: "command", command: SESSIONMEM_HOOK_COMMAND }, { type: "command", command: "cmd /c my-own-script" }] }],
+        PostToolUse: [{ matcher: SESSIONMEM_POST_TOOL_MATCHER, hooks: [{ type: "command", command: SESSIONMEM_POST_TOOL_HOOK_COMMAND, timeout: 30 }] }],
+        Stop: [{ hooks: [{ type: "command", command: "notify-send done" }] }],
+      } });
+    });
+  });
+
+  it("leaves current and missing settings files untouched", () => {
+    const current = settings(SESSIONMEM_HOOK_COMMAND);
+    withSettings(current, path => {
+      expect(repairLegacyClaudeHooks(path)).toEqual([]);
+      expect(readFileSync(path, "utf8")).toBe(current);
+    });
+    withSettings(undefined, path => {
+      expect(repairLegacyClaudeHooks(path)).toEqual([]);
+      expect(existsSync(path)).toBe(false);
+    });
   });
 });
