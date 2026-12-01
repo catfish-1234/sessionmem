@@ -56,3 +56,27 @@ describe.runIf(process.platform === "win32" && existsSync(gitBash))("installed C
     }
   }, 90000);
 });
+
+describe("MCP server start", () => {
+  it("replaces Claude Code hooks that an older Windows install wrote with cmd /c", () => {
+    const home = mkdtempSync(join(tmpdir(), "sessionmem-run-repair-"));
+    try {
+      mkdirSync(join(home, ".claude"));
+      const settingsPath = join(home, ".claude", "settings.json");
+      writeFileSync(settingsPath, JSON.stringify({ hooks: {
+        SessionStart: [{ hooks: [{ type: "command", command: "cmd /c sessionmem session-start" }] }],
+        PostToolUse: [{ matcher: "Bash|Edit|Write|MultiEdit", hooks: [{ type: "command", command: "cmd /c sessionmem ingest-hook" }] }],
+      } }));
+      const env: NodeJS.ProcessEnv = { ...process.env, HOME: home, USERPROFILE: home, APPDATA: home, SESSIONMEM_DB_PATH: join(home, "memories.db") };
+      for (const key of ["SESSIONMEM_PROJECT_ID", "SESSIONMEM_ADAPTER"]) delete env[key];
+      // stdin closes at once, so the server stops after startup.
+      const result = spawnSync(process.execPath, [cli, "run"], { cwd: home, env, encoding: "utf8", input: "", timeout: 15000 });
+      expect(result.stderr).toContain('Replaced Claude Code hooks that started with "cmd /c" (SessionStart, PostToolUse)');
+      const hooks = JSON.parse(readFileSync(settingsPath, "utf8")).hooks;
+      expect(hooks.SessionStart[0].hooks[0].command).toBe("sessionmem session-start");
+      expect(hooks.PostToolUse[0]).toEqual({ matcher: "Bash|Edit|Write|MultiEdit", hooks: [{ type: "command", command: "sessionmem ingest-hook" }] });
+    } finally {
+      rmSync(home, { recursive: true, force: true });
+    }
+  }, 30000);
+});

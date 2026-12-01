@@ -1,6 +1,8 @@
 import { AdapterFactory } from "../../adapters/factory.js";
 import { mkdirSync, writeFileSync } from "fs";
 import { join, dirname } from "path";
+import { homedir } from "os";
+import { repairLegacyClaudeHooks } from "../../adapters/ide/installer.js";
 import { deriveProjectId } from "../projectId.js";
 import { resolveDbPath } from "../context.js";
 
@@ -28,6 +30,19 @@ export async function runMcpServer() {
     }
   } catch {
     // best-effort logging; ignore failures
+  }
+
+  // Hooks written by 1.2.0–2.3.2 on Windows as `cmd /c sessionmem …` ran their
+  // input as cmd commands under Git Bash. Replace them even if install is not rerun.
+  try {
+    const repaired = repairLegacyClaudeHooks(join(homedir(), ".claude", "settings.json"));
+    if (repaired.length) {
+      const message = `Replaced Claude Code hooks that started with "cmd /c" (${repaired.join(", ")}); see the 2.3.3 security note in the changelog`;
+      process.stderr.write(`[sessionmem] ${message}\n`);
+      if (dbPath !== ":memory:") writeFileSync(logPath, `[${new Date().toISOString()}] ${message}\n`, { flag: "a" });
+    }
+  } catch {
+    // An unreadable settings file is reported by doctor; never block the server.
   }
 
   // Debug output to stderr (never stdout — that's the MCP protocol channel)

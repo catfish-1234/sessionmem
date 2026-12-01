@@ -19,9 +19,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   or command output containing a quote followed by `&` and a command could therefore run
   that command, and sessionmem itself never ran from these hooks. Hooks are now plain
   `sessionmem …` on every platform, which Git Bash, cmd and PowerShell all resolve to the
-  npm shim. **Windows users: run `sessionmem install` again after upgrading** to replace
-  the old hooks; `sessionmem doctor` fails any hook that still starts with `cmd /c` and
-  says so, and `sessionmem uninstall` now removes those hooks too.
+  npm shim. The MCP server replaces the old hooks the first time Claude Code (or any host)
+  starts it after the upgrade, and notes this in `logs/mcp.log`; `sessionmem install` also
+  replaces them. `sessionmem doctor` fails any hook that still starts with `cmd /c` and says
+  why, and `sessionmem uninstall` now removes those hooks too.
 
 ### Fixed
 
