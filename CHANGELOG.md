@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [2.3.4] - 2026-11-30
+
 ### Fixed
 
 - Imported Claude Code sessions no longer treat text that Claude Code wrote into user turns
