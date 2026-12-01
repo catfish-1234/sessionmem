@@ -86,8 +86,17 @@ export function decodeCommandOutput(value: Buffer): string {
     ? value.toString("utf16le").replace(/^\uFEFF/, "") : value.toString("utf8").replace(/^\uFEFF/, "");
 }
 
+// Git Bash, MSYS2 and Cygwin put their own whoami.exe ahead of Windows' on PATH,
+// and it rejects /USER. Run the Windows tools from System32 itself.
+const WINDOWS_TOOLS = new Set(["whoami.exe", "schtasks.exe"]);
+export function systemCommand(command: string, platform: NodeJS.Platform = process.platform, env: NodeJS.ProcessEnv = process.env): string {
+  if (platform !== "win32" || !WINDOWS_TOOLS.has(command.toLowerCase())) return command;
+  const root = env.SystemRoot || env.SYSTEMROOT || env.windir || env.WINDIR || "C:\\Windows";
+  return win32.join(root, "System32", command);
+}
+
 export const runCommand: Runner = (command, args) => {
-  const result = spawnSync(command, args, { windowsHide: true, timeout: 15000, stdio: ["ignore", "pipe", "pipe"] });
+  const result = spawnSync(systemCommand(command), args, { windowsHide: true, timeout: 15000, stdio: ["ignore", "pipe", "pipe"] });
   if (result.error) throw new Error(`${command}: ${result.error.message}`);
   return { status: result.status ?? 1, stdout: decodeCommandOutput(result.stdout), stderr: decodeCommandOutput(result.stderr) };
 };
