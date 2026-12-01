@@ -3,7 +3,7 @@ import { resolve } from "node:path";
 import { Client } from "@modelcontextprotocol/sdk/client/index.js";
 import { StdioClientTransport } from "@modelcontextprotocol/sdk/client/stdio.js";
 import type { AdapterInstallation } from "./contract/hostAdapterContract.js";
-import { IDEInstaller, isManagedClaudeHook } from "./ide/installer.js";
+import { IDEInstaller, isManagedClaudeHook, LEGACY_WINDOWS_HOOK_PREFIX } from "./ide/installer.js";
 import { AUTOMATIC_MEMORY_TOOLS } from "./ide/cline.js";
 import { generateClaudeMdBlock } from "./claudeMdInjector.js";
 import type { HostAdapterContract } from "./contract/hostAdapterContract.js";
@@ -31,6 +31,9 @@ export function checkHooks(installation: AdapterInstallation): string {
       if (entry.matcher !== spec.matcher || entry.async === true) return false;
       return hook.type === "command" && hook.command === spec.command && hook.async !== true;
     });
+    if (managed.some(({ hook }) => typeof hook.command === "string" && LEGACY_WINDOWS_HOOK_PREFIX.test(hook.command))) {
+      throw new Error(`${spec.event} hook starts with "cmd /c". Git Bash turns that into an interactive cmd that runs the hook's input as commands; run sessionmem install to replace it`);
+    }
     if (managed.length !== 1 || matches.length !== 1) throw new Error(`${spec.event} hook is missing, duplicated, or differs from the current definition`);
   }
   return `${expected.entries.map(entry => entry.event).join(", ")} match current hook definitions (${expected.path})`;
