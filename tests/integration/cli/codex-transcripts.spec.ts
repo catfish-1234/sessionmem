@@ -200,14 +200,34 @@ describe("Codex CLI transcript capture", () => {
     expect(memories()).toHaveLength(0);
   });
 
-  it.each(["missing-meta", "bad-message", "bad-arguments", "unknown-record", "unknown-item"])("reports %s as unsupported and retries after repair", async kind => {
+  // Unknown record and item types are skipped, not rejected (approved by the owner on
+  // 2026-12-02): Codex keeps adding them, and rejecting one stopped all capture.
+  it.each(["record", "item"])("imports a session holding an unknown %s type", async kind => {
+    const records = fixture(original).trim().split("\n").map(line => JSON.parse(line));
+    const timestamp = records[1].timestamp;
+    records.splice(2, 0, kind === "record"
+      ? { timestamp, type: "a_record_added_later", payload: { any: "shape" } }
+      : { timestamp, type: "response_item", payload: { type: "an_item_added_later", text: "Not a turn" } });
+    put(original, records.map(record => JSON.stringify(record)).join("\n") + "\n");
+    expect(await sweepTranscripts(context, { transcriptsDir: root, host: "codex" })).toMatchObject({ errors: 0, sessionsImported: 1 });
+    expect(events()).toHaveLength(4);
+    expect(events().map(event => event.payload_json).join("\n")).not.toContain("Not a turn");
+  });
+
+  it("still reports a record type that is not a Codex name", async () => {
+    vi.spyOn(process.stderr, "write").mockReturnValue(true);
+    const records = fixture(original).trim().split("\n").map(line => JSON.parse(line));
+    records[1].type = "Not A Codex Type";
+    put(original, records.map(record => JSON.stringify(record)).join("\n") + "\n");
+    expect(await sweepTranscripts(context, { transcriptsDir: root, host: "codex" })).toMatchObject({ errors: 1, sessionsImported: 0 });
+  });
+
+  it.each(["missing-meta", "bad-message", "bad-arguments"])("reports %s as unsupported and retries after repair", async kind => {
     const diagnostic = vi.spyOn(process.stderr, "write").mockReturnValue(true);
     const records = fixture(original).trim().split("\n").map(line => JSON.parse(line));
     if (kind === "missing-meta") records.shift();
     if (kind === "bad-message") records[2].payload.content = "Unexpected string";
     if (kind === "bad-arguments") records[4].payload.arguments = "not JSON";
-    if (kind === "unknown-record") records[1].type = "unknown";
-    if (kind === "unknown-item") records[2].payload.type = "unknown";
     put(original, records.map(record => JSON.stringify(record)).join("\n") + "\n");
     expect(await sweepTranscripts(context, { transcriptsDir: root, host: "codex" })).toMatchObject({ errors: 1, sessionsImported: 0 });
     expect(diagnostic).toHaveBeenCalledWith(expect.stringContaining("unsupported format for codex"));

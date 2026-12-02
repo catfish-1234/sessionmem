@@ -12,6 +12,13 @@ function humanText(text: string): string {
   ).trim();
 }
 
+// Codex keeps adding record types (event_msg, turn_context, compacted, world_state,
+// token_usage_record, ...) and response items (reasoning, function_call_output,
+// custom_tool_call, web_search_call, additional_tools, configuration_update, ...).
+// Any other snake_case name is skipped rather than failing the whole session;
+// session_meta, messages and function calls above are still validated strictly.
+const CODEX_TYPE = /^[a-z][a-z0-9_]*$/;
+
 export function parseCodexTranscript(_path: string, records: TranscriptRecord[]): Transcript {
   const result: Transcript = { host: "codex", sessionId: "", events: [], malformed: false };
   const occurrences = new Map<string, number>();
@@ -84,12 +91,10 @@ export function parseCodexTranscript(_path: string, records: TranscriptRecord[])
           id: `tool-${payload.call_id}`,
           ...buildFunctionCallEvent(payload.name, input, payload.call_id, result.cwd), createdAt: createdAt(record.timestamp),
         });
-      } else if (!["reasoning", "function_call_output", "custom_tool_call", "custom_tool_call_output",
-        "web_search_call", "local_shell_call", "compaction", "agent_message", "additional_tools",
-        "configuration_update"].includes(payload.type)) {
+      } else if (!CODEX_TYPE.test(payload.type)) {
         unsupported(result.host, `unrecognized response_item type ${payload.type} on line ${line + 1}`);
       }
-    } else if (!["event_msg", "turn_context", "compacted", "world_state", "token_usage_record"].includes(record.type)) {
+    } else if (!CODEX_TYPE.test(record.type)) {
       unsupported(result.host, `unrecognized record type ${record.type} on line ${line + 1}`);
     }
   }
