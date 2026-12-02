@@ -1,9 +1,11 @@
-// On Windows, `sessionmem` resolves to a `.cmd` shim which requires cmd.exe to
-// execute. Claude Code spawns hook commands without a shell on Windows, so a
-// bare `sessionmem …` invocation fails silently. Route through `cmd /c` —
-// mirroring the MCP server install fix in claudeCode.ts — so the shim is
-// resolved correctly. On non-Windows platforms the bare command works fine.
-const _isWindows = process.platform === "win32";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+
+// Claude Code runs hook commands through a shell: Git Bash on Windows, sh elsewhere.
+// A bare `sessionmem …` resolves to npm's shim in Git Bash, cmd and PowerShell alike.
+// Never wrap hooks in `cmd /c`: Git Bash rewrites `/c` into the path `C:/`, so cmd
+// starts as an interactive shell and runs the hook's stdin (the tool input and
+// output) as commands. LEGACY_WINDOWS_HOOK_PREFIX finds hooks installed that way.
+export const LEGACY_WINDOWS_HOOK_PREFIX = /^cmd(?:\.exe)?\s+\/c\s+/i;
 
 /**
  * The exact command Claude Code runs at session start. Installed as a
@@ -11,9 +13,7 @@ const _isWindows = process.platform === "win32";
  * into every session automatically — the deterministic counterpart to the
  * advisory `startup_inject_memories` tool (which the agent must choose to call).
  */
-export const SESSIONMEM_HOOK_COMMAND = _isWindows
-  ? "cmd /c sessionmem session-start"
-  : "sessionmem session-start";
+export const SESSIONMEM_HOOK_COMMAND = "sessionmem session-start";
 
 /**
  * The command Claude Code runs when a session ends. Installed as a `SessionEnd`
@@ -21,9 +21,7 @@ export const SESSIONMEM_HOOK_COMMAND = _isWindows
  * of any ingested session events) runs automatically once per session, without
  * relying on the agent choosing to call a tool.
  */
-export const SESSIONMEM_SESSION_END_HOOK_COMMAND = _isWindows
-  ? "cmd /c sessionmem session-end"
-  : "sessionmem session-end";
+export const SESSIONMEM_SESSION_END_HOOK_COMMAND = "sessionmem session-end";
 
 /**
  * The command Claude Code runs after each tool use. Installed as a `PostToolUse`
@@ -31,11 +29,9 @@ export const SESSIONMEM_SESSION_END_HOOK_COMMAND = _isWindows
  * session events automatically, giving the SessionEnd auto-summarizer material
  * to work with without the agent choosing to call ingestSessionEvents.
  */
-export const SESSIONMEM_POST_TOOL_HOOK_COMMAND = _isWindows
-  ? "cmd /c sessionmem ingest-hook"
-  : "sessionmem ingest-hook";
+export const SESSIONMEM_POST_TOOL_HOOK_COMMAND = "sessionmem ingest-hook";
 
-export const SESSIONMEM_PROMPT_HOOK_COMMAND = _isWindows ? "cmd /c sessionmem prompt-submit" : "sessionmem prompt-submit";
+export const SESSIONMEM_PROMPT_HOOK_COMMAND = "sessionmem prompt-submit";
 
 /** Tool matcher for the PostToolUse auto-ingest hook. */
 export const SESSIONMEM_POST_TOOL_MATCHER = "Bash|Edit|Write|MultiEdit";
@@ -48,10 +44,37 @@ interface ClaudeHookEntry {
   hooks?: Array<{ type?: string; command?: string; timeout?: number }>;
 }
 
+/**
+ * Rewrite sessionmem hooks that older Windows installs wrote as `cmd /c sessionmem …`
+ * to the plain form, leaving every other hook and setting as it is. Upgrading the
+ * package does not rerun install, so the MCP server calls this at startup.
+ * Returns the hook events that were rewritten.
+ */
+export function repairLegacyClaudeHooks(settingsPath: string): string[] {
+  if (!existsSync(settingsPath)) return [];
+  const config = IDEInstaller.parseJsonc(readFileSync(settingsPath, "utf8"));
+  const hooks = config.hooks && typeof config.hooks === "object" ? config.hooks as Record<string, unknown> : {};
+  const repaired: string[] = [];
+  for (const [event, entries] of Object.entries(hooks)) {
+    if (!Array.isArray(entries)) continue;
+    for (const entry of entries as ClaudeHookEntry[]) {
+      for (const hook of Array.isArray(entry?.hooks) ? entry.hooks : []) {
+        const plain = typeof hook?.command === "string" ? hook.command.replace(LEGACY_WINDOWS_HOOK_PREFIX, "") : "";
+        if (plain !== hook?.command && /^sessionmem\s/.test(plain)) {
+          hook.command = plain;
+          if (!repaired.includes(event)) repaired.push(event);
+        }
+      }
+    }
+  }
+  if (repaired.length) writeFileSync(settingsPath, JSON.stringify(config, null, 2), "utf-8");
+  return repaired;
+}
+
 /** Recognize our bare/Windows hook forms, including stale command arguments. */
 export function isManagedClaudeHook(value: unknown, expected: string): boolean {
   if (typeof value !== "string") return false;
-  const normalize = (command: string) => command.replace(/^cmd \/c /i, "");
+  const normalize = (command: string) => command.replace(LEGACY_WINDOWS_HOOK_PREFIX, "");
   const base = normalize(expected);
   const candidate = normalize(value);
   return candidate === base || candidate.startsWith(`${base} `);
@@ -223,13 +246,13 @@ export class IDEInstaller {
     }
   }
 
-  /** True when a SessionStart entry contains a command-hook running `command`. */
+  /** True when an entry runs `command`, including its older `cmd /c` or stale-argument forms. */
   private static hookEntryHasCommand(
     entry: ClaudeHookEntry,
     command: string,
   ): boolean {
     if (!entry || !Array.isArray(entry.hooks)) return false;
-    return entry.hooks.some((hook) => hook?.command === command);
+    return entry.hooks.some((hook) => isManagedClaudeHook(hook?.command, command));
   }
 
   /**

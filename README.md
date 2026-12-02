@@ -669,6 +669,11 @@ Other tools that implement the [Model Context Protocol](https://modelcontextprot
 
 For install failures, adapter issues, missing session data, or `better-sqlite3` native-build problems, see [`docs/troubleshooting.md`](docs/troubleshooting.md).
 
+**Upgrading on Windows from 2.3.2 or earlier:** earlier versions wrote Claude Code hooks
+as `cmd /c sessionmem …`, which under Git Bash could run text from a session as commands.
+2.3.3 replaces them when its MCP server first starts; `sessionmem install` does the same
+and `sessionmem doctor` confirms it. See the [2.3.3 security note](CHANGELOG.md).
+
 Start with offline diagnostics:
 
 ```bash
