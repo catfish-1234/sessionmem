@@ -7,6 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- Codex sessions that contain a record type or response item sessionmem does not know yet
+  are imported, with that record skipped. Codex has added several (`world_state`,
+  `configuration_update`, ...), and each one used to make sessionmem reject the whole
+  session as an unsupported format, stopping capture until sessionmem was updated. Session
+  metadata, messages and function calls are still checked strictly, and a record type that
+  is not a Codex-style name still fails the file.
+
 ## [2.3.4] - 2026-11-30
 
 ### Fixed
