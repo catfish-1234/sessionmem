@@ -7,6 +7,14 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Fixed
+
+- A session summary can no longer overwrite another project's memory or replace an unrelated
+  fact. Capturing a mix of numbered and unnumbered events no longer silently drops events.
+- Tagged searches apply all requested tags before limiting results, including in compact search.
+- JSON import and team sync preserve tags and expiry dates. The CLI restores backups larger
+  than 1000 records in batches. Markdown export honors `--include-expired`.
+
 ## [2.3.5] - 2026-12-02
 
 ### Changed

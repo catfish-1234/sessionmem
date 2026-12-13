@@ -61,11 +61,19 @@ interface SearchRepoStatements {
   searchCandidatesFTS: Statement;
 }
 
-const searchStmtCache = new WeakMap<Database, SearchRepoStatements>();
-const scopedSearchStmtCache = new WeakMap<Database, SearchRepoStatements>();
+const searchStmtCaches = [
+  new WeakMap<Database, SearchRepoStatements>(),
+  new WeakMap<Database, SearchRepoStatements>(),
+  new WeakMap<Database, SearchRepoStatements>(),
+  new WeakMap<Database, SearchRepoStatements>(),
+];
 
-function getSearchStatements(db: Database, scoped = false): SearchRepoStatements {
-  const cache = scoped ? scopedSearchStmtCache : searchStmtCache;
+export function tagFilterSql(parameter: "?" | "@tags"): string {
+  return ` AND NOT EXISTS (SELECT value FROM json_each(${parameter}) EXCEPT SELECT value FROM json_each(tags))`;
+}
+
+function getSearchStatements(db: Database, scoped = false, tagged = false): SearchRepoStatements {
+  const cache = searchStmtCaches[Number(scoped) * 2 + Number(tagged)];
   let stmts = cache.get(db);
   if (stmts) return stmts;
 
@@ -84,6 +92,7 @@ function getSearchStatements(db: Database, scoped = false): SearchRepoStatements
     FROM memories
     WHERE project_id = @projectId
       ${scoped ? "AND scope IS @scope" : ""}
+      ${tagged ? tagFilterSql("@tags") : ""}
       AND (@includeHistory = 1 OR id NOT IN (SELECT memory_id FROM superseded_memories))
       AND (expires_at IS NULL OR expires_at > @now)
       AND (
@@ -103,6 +112,7 @@ function getSearchStatements(db: Database, scoped = false): SearchRepoStatements
     WHERE memories_fts MATCH @match
       AND m.project_id = @projectId
       ${scoped ? "AND m.scope IS @scope" : ""}
+      ${tagged ? tagFilterSql("@tags") : ""}
       AND (@includeHistory = 1 OR m.id NOT IN (SELECT memory_id FROM superseded_memories))
       AND (m.expires_at IS NULL OR m.expires_at > @now)
     ORDER BY rank, m.id
@@ -156,14 +166,16 @@ function mapRows(rows: MemorySearchRow[]): MemorySearchCandidate[] {
 }
 
 /** Hydrate a bounded semantic candidate list under the same visibility rules. */
-export function searchMemoryCandidatesByIds(db: Database, projectId: string, ids: string[], now: Date, includeHistory = false, filter?: ScopeFilter): MemorySearchCandidate[] {
+export function searchMemoryCandidatesByIds(db: Database, projectId: string, ids: string[], now: Date, includeHistory = false, filter?: ScopeFilter, tags?: string[]): MemorySearchCandidate[] {
   if (!ids.length) return [];
+  const tagged = Boolean(tags?.length);
   const rows = db.prepare(`SELECT * FROM memories WHERE project_id = ?
     ${filter ? "AND scope IS ?" : ""}
+    ${tagged ? tagFilterSql("?") : ""}
     AND id IN (${ids.map(() => "?").join(",")})
     AND (expires_at IS NULL OR expires_at > ?)
     AND (? = 1 OR id NOT IN (SELECT memory_id FROM superseded_memories))`)
-    .all(projectId, ...(filter ? [filter.scope] : []), ...ids, now.toISOString(), Number(includeHistory)) as MemorySearchRow[];
+    .all(projectId, ...(filter ? [filter.scope] : []), ...(tagged ? [JSON.stringify(tags)] : []), ...ids, now.toISOString(), Number(includeHistory)) as MemorySearchRow[];
   return mapRows(rows);
 }
 
@@ -173,9 +185,12 @@ export function searchMemoryCandidates(
   now: Date = new Date(),
   includeHistory = false,
   filter?: ScopeFilter,
+  tags?: string[],
 ): MemorySearchCandidate[] {
-  const rows = getSearchStatements(db, Boolean(filter)).searchCandidates.all({
+  const tagged = Boolean(tags?.length);
+  const rows = getSearchStatements(db, Boolean(filter), tagged).searchCandidates.all({
     scope: filter?.scope ?? null,
+    ...(tagged ? { tags: JSON.stringify(tags) } : {}),
     projectId,
     includeHistory: Number(includeHistory),
     now: toStorageTimestamp(now),
@@ -235,16 +250,19 @@ export function searchMemoryCandidatesFTS(
   now: Date = new Date(),
   includeHistory = false,
   filter?: ScopeFilter,
+  tags?: string[],
 ): MemorySearchCandidate[] {
+  const tagged = Boolean(tags?.length);
   const sanitized = sanitizeFtsQuery(queryText);
   if (!sanitized) {
-    return searchMemoryCandidates(db, projectId, now, includeHistory, filter);
+    return searchMemoryCandidates(db, projectId, now, includeHistory, filter, tags);
   }
 
   let rows: MemorySearchRow[];
   try {
-    rows = getSearchStatements(db, Boolean(filter)).searchCandidatesFTS.all({
+    rows = getSearchStatements(db, Boolean(filter), tagged).searchCandidatesFTS.all({
       scope: filter?.scope ?? null,
+      ...(tagged ? { tags: JSON.stringify(tags) } : {}),
       match: sanitized,
       projectId,
       includeHistory: Number(includeHistory),
@@ -253,14 +271,14 @@ export function searchMemoryCandidatesFTS(
     }) as MemorySearchRow[];
   } catch {
     // FTS5 MATCH can throw on malformed queries — fall back to full scan
-    return searchMemoryCandidates(db, projectId, now, includeHistory, filter);
+    return searchMemoryCandidates(db, projectId, now, includeHistory, filter, tags);
   }
 
   if (rows.length >= FTS_FALLBACK_THRESHOLD) {
     return dedupById(mapRows(rows));
   }
 
-  const fallback = searchMemoryCandidates(db, projectId, now, includeHistory, filter);
+  const fallback = searchMemoryCandidates(db, projectId, now, includeHistory, filter, tags);
   if (rows.length === 0) {
     return fallback;
   }

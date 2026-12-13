@@ -85,7 +85,7 @@ export function renderMemoriesMarkdown(memories: ExportedMemory[], options: Mark
   const minImportance = options.minImportance ?? 1;
   const kept = memories.filter((memory) =>
     memory.importance >= minImportance
-    && (options.includeExpired || !memory.expiresAt || memory.expiresAt > options.generatedAt));
+    && (options.includeExpired || !memory.expiresAt || Date.parse(memory.expiresAt) > Date.parse(options.generatedAt)));
 
   const lines: string[] = [
     `# Project memory: ${inline(options.projectId)}`,
