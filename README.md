@@ -244,17 +244,17 @@ See [`docs/architecture.md`](docs/architecture.md) for the technical overview.
 | `sessionmem ui [--port N]` | Open the local read-only web viewer (default port 3777). |
 | `sessionmem serve --api [--port N]` | Start the local single-user REST API (default port 3778). |
 | `sessionmem ping` | Check the local version and database reachability. |
-| `sessionmem search <query> [--limit <n>] [--include-history] [--json]` | Search current memories by text query (limit 1–100, default 10). Include superseded facts with `--include-history`. |
+| `sessionmem search <query> [--limit <n>] [--include-history] [--tag <tag>] [--compact] [--json]` | Search current memories by text query; repeat `--tag` to require every supplied tag. JSON returns `query` and `memories`; compact memories contain ID, kind, date, score and summary (no full content), with a top-level `hasMore` field. Compact limits are 1–50 (default 10); normal searches allow 1–100. Include superseded facts with `--include-history`. |
 | `sessionmem list [--json]` | List up to 200 recent memories for the current project; warns when truncated. `--json` includes the project total. |
 | `sessionmem entities [--project <id>] [--json]` | List extracted entities, typed relations, and their source memory IDs. Defaults to the current project. |
 | `sessionmem history [--project <id>] [--json]` | List supersession chains with old/new values, source memory IDs, reasons, and timestamps. |
-| `sessionmem show <id> [--json]` | Show memory details (content capped at 2000 characters; use export for full content). |
+| `sessionmem show <id> [--json]` | Show one memory, including its full content. |
 | `sessionmem remember <text> [--kind <kind>] [--importance <n>] [--tag <tag>] [--expires <when>]` | Store a memory by hand, such as a decision or preference the agent should keep. Defaults to a `fact` at importance 7; `--expires` takes `12h`, `30d`, `2w` or a date. Secrets are redacted as on every write. Use `-` to read the text from stdin. |
 | `sessionmem edit <id> [text...] [--kind <k>] [--importance <n>] [--tag <t>] [--clear-tags] [--expires <when|never>] [--json]` | Correct a memory in place. Only what you give changes; it keeps its ID, history and access counts, and new text is redacted like any stored memory. Prints the text it replaced. |
 | `sessionmem forget <id> [--force]` | Delete a memory by ID. |
-| `sessionmem export [path]` | Export all current-project memories to JSON (default `~/.sessionmem/export-YYYY-MM-DD.json`). Use `-` for stdout. |
+| `sessionmem export [path]` | Export the current project's unexpired memories to JSON (default `~/.sessionmem/export-YYYY-MM-DD.json`). Use `-` for stdout. |
 | `sessionmem export --format markdown [path]` | Readable project memory: grouped by kind, most important first, with author, date, scope and tags. Inferred from a `.md` path. `--min-importance <n>` and `--include-expired` filter it. Not re-importable; use JSON for backups. |
-| `sessionmem import <path> [--merge]` | Import up to 1000 valid records from UTF-8 JSON into the current project. Existing IDs are preserved, including with `--merge`; invalid records are skipped with warnings. |
+| `sessionmem import <path> [--merge]` | Restore UTF-8 JSON in batches of up to 1000 records, including tags and expiry dates. Existing IDs are preserved, including with `--merge`; invalid records are skipped with warnings. |
 | `sessionmem scan [--host <host>] [--transcripts-dir <path>]` | Import existing Claude Code, Codex CLI, and Cursor transcripts into local session memories. Reports files found, sessions imported, memories created, skips, and errors. |
 | `sessionmem watch [--once] [--interval <seconds>] [--host <host>] [--transcripts-dir <path>]` | Capture new or updated Claude Code, Codex CLI, and Cursor transcripts. Polls every 5 seconds by default; `--once` runs a single sweep. |
 | `sessionmem stats` | Show memory statistics for the current project. |
@@ -271,6 +271,8 @@ See [`docs/architecture.md`](docs/architecture.md) for the technical overview.
 | `sessionmem ingest-hook` | Read a Claude Code PostToolUse JSON payload from stdin and capture supported tool events. |
 | `sessionmem session-end` | Summarize ingested events and apply retention pruning; reads the hook session ID from stdin. |
 
+Compact search is useful when you only need IDs and short summaries:
+`sessionmem search "database migration" --tag backend --tag decision --compact`.
 Use `sessionmem --help` or `sessionmem <command> --help` for options, and
 `sessionmem --version` for the installed version. Destructive commands require
 `--force`, `--apply`, or `--purge` as shown above. `team disable` preserves

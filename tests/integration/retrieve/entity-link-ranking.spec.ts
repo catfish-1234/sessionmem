@@ -33,6 +33,31 @@ describe("entity link candidate and score fusion", () => {
         .toBeGreaterThan(enabled.find(m => m.id === "alias")!.score.raw.semantic);
     } finally { db.close(); }
   });
+  it("filters tag-ineligible linked aliases before entity admission", () => {
+    const db = openDb();
+    try {
+      const createdAt = "2020-01-01T00:00:00.000Z";
+      for (let i = 0; i < 51; i++) {
+        const id = `a-wrong-${String(i).padStart(3, "0")}`;
+        insertMemory(db, { id, project_id: "p", session_id: id, source_adapter: "test", kind: "fact",
+          content: "An old status note.", normalized_content: "an old status note", importance: 1, tags: '["skip"]',
+          created_at: createdAt, updated_at: createdAt });
+        replaceMemoryKnowledge(db, id, { entities: [{ kind: "tool", name: "postgresql" }], relations: [] });
+      }
+      insertMemory(db, { id: "z-eligible-alias", project_id: "p", session_id: "eligible", source_adapter: "test", kind: "fact",
+        content: "An old status note.", normalized_content: "an old status note", importance: 1, tags: '["keep"]',
+        created_at: createdAt, updated_at: createdAt });
+      replaceMemoryKnowledge(db, "z-eligible-alias", { entities: [{ kind: "tool", name: "postgresql" }], relations: [] });
+
+      const request = { db, projectId: "p", query: "postgres", now, tags: ["keep"] };
+      expect(retrieveMemories(request).map(memory => memory.id)).not.toContain("z-eligible-alias");
+      const result = retrieveMemories({ ...request, entityLinkBoost: true });
+      expect(result.map(memory => memory.id)).toContain("z-eligible-alias");
+      expect(result.some(memory => memory.id.startsWith("a-wrong-"))).toBe(false);
+      expect(new Set(result.map(memory => memory.id)).size).toBe(result.length);
+    } finally { db.close(); }
+  });
+
   it("weights rare linked entities and excludes expired, hidden and foreign rows", () => {
     const db = openDb();
     try {
