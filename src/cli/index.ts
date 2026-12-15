@@ -165,10 +165,12 @@ program
   .option("--scope <name>", "Select a context label (default: all scopes)")
   .option("--scope-mode <mode>", "Scope selection: filter or boost (default: filter)")
   .description("Search memories by semantic query")
-  .option("--limit <n>", "Maximum number of results (1-100)", "10")
+  .option("--limit <n>", "Maximum number of results (1-100; compact: 1-50)", "10")
   .option("--include-history", "Include superseded facts")
-  .option("--json", "Output matches as JSON")
-  .action((query, options) => searchCommand(query, options));
+  .option("--tag <tag>", "Filter by tag; repeat to require all tags (up to 10)", (tag: string, tags: string[] = []) => [...tags, tag])
+  .option("--compact", "Show index rows (ID, kind, date, score, summary) without full content")
+  .option("--json", "Output query and matches as JSON; compact results include hasMore")
+  .action((query, options) => searchCommand(query, { ...options, tags: options.tag }));
 
 program
   .command("list")
@@ -199,7 +201,7 @@ program
 
 program
   .command("show <id>")
-  .description("Show memory details by ID (content capped at 2000 characters)")
+  .description("Show memory details by ID")
   .option("--json", "Output the memory as JSON")
   .action((id, options) => showCommand(id, undefined, options));
 

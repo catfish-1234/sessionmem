@@ -244,7 +244,7 @@ See [`docs/architecture.md`](docs/architecture.md) for the technical overview.
 | `sessionmem ui [--port N]` | Open the local read-only web viewer (default port 3777). |
 | `sessionmem serve --api [--port N]` | Start the local single-user REST API (default port 3778). |
 | `sessionmem ping` | Check the local version and database reachability. |
-| `sessionmem search <query> [--limit <n>] [--include-history] [--json]` | Search current memories by text query (limit 1–100, default 10). Include superseded facts with `--include-history`. |
+| `sessionmem search <query> [--limit <n>] [--include-history] [--tag <tag>] [--compact] [--json]` | Search current memories by text query; repeat `--tag` to require every supplied tag. JSON returns `query` and `memories`; compact memories contain ID, kind, date, score and summary (no full content), with a top-level `hasMore` field. Compact limits are 1–50 (default 10); normal searches allow 1–100. Include superseded facts with `--include-history`. |
 | `sessionmem list [--json]` | List up to 200 recent memories for the current project; warns when truncated. `--json` includes the project total. |
 | `sessionmem entities [--project <id>] [--json]` | List extracted entities, typed relations, and their source memory IDs. Defaults to the current project. |
 | `sessionmem history [--project <id>] [--json]` | List supersession chains with old/new values, source memory IDs, reasons, and timestamps. |
@@ -271,6 +271,8 @@ See [`docs/architecture.md`](docs/architecture.md) for the technical overview.
 | `sessionmem ingest-hook` | Read a Claude Code PostToolUse JSON payload from stdin and capture supported tool events. |
 | `sessionmem session-end` | Summarize ingested events and apply retention pruning; reads the hook session ID from stdin. |
 
+Compact search is useful when you only need IDs and short summaries:
+`sessionmem search "database migration" --tag backend --tag decision --compact`.
 Use `sessionmem --help` or `sessionmem <command> --help` for options, and
 `sessionmem --version` for the installed version. Destructive commands require
 `--force`, `--apply`, or `--purge` as shown above. `team disable` preserves

@@ -99,6 +99,7 @@ function getSearchStatements(db: Database, scoped = false, tagged = false): Sear
         importance >= 8
         OR updated_at > @recencyCutoff
       )
+    LIMIT @limit
   `),
     searchCandidatesFTS: db.prepare(`
     SELECT
@@ -179,16 +180,16 @@ export function searchMemoryCandidatesByIds(db: Database, projectId: string, ids
   return mapRows(rows);
 }
 
-export function searchMemoryCandidates(
-  db: Database,
+function fallbackSearchBindings(
   projectId: string,
-  now: Date = new Date(),
-  includeHistory = false,
-  filter?: ScopeFilter,
-  tags?: string[],
-): MemorySearchCandidate[] {
+  now: Date,
+  includeHistory: boolean,
+  filter: ScopeFilter | undefined,
+  tags: string[] | undefined,
+  limit?: number,
+) {
   const tagged = Boolean(tags?.length);
-  const rows = getSearchStatements(db, Boolean(filter), tagged).searchCandidates.all({
+  return {
     scope: filter?.scope ?? null,
     ...(tagged ? { tags: JSON.stringify(tags) } : {}),
     projectId,
@@ -197,8 +198,35 @@ export function searchMemoryCandidates(
     recencyCutoff: toStorageTimestamp(
       new Date(now.getTime() - FALLBACK_RECENCY_DAYS * MS_PER_DAY),
     ),
-  }) as MemorySearchRow[];
+    limit: limit ?? -1,
+  };
+}
+
+function searchMemoryCandidatesWithLimit(
+  db: Database,
+  projectId: string,
+  now: Date,
+  includeHistory: boolean,
+  filter: ScopeFilter | undefined,
+  tags: string[] | undefined,
+  limit?: number,
+): MemorySearchCandidate[] {
+  const stmts = getSearchStatements(db, Boolean(filter), Boolean(tags?.length));
+  const rows = stmts.searchCandidates.all(
+    fallbackSearchBindings(projectId, now, includeHistory, filter, tags, limit),
+  ) as MemorySearchRow[];
   return mapRows(rows);
+}
+
+export function searchMemoryCandidates(
+  db: Database,
+  projectId: string,
+  now: Date = new Date(),
+  includeHistory = false,
+  filter?: ScopeFilter,
+  tags?: string[],
+): MemorySearchCandidate[] {
+  return searchMemoryCandidatesWithLimit(db, projectId, now, includeHistory, filter, tags);
 }
 
 const QUERY_STOP_WORDS = new Set(
@@ -278,10 +306,13 @@ export function searchMemoryCandidatesFTS(
     return dedupById(mapRows(rows));
   }
 
-  const fallback = searchMemoryCandidates(db, projectId, now, includeHistory, filter, tags);
   if (rows.length === 0) {
-    return fallback;
+    return searchMemoryCandidates(db, projectId, now, includeHistory, filter, tags);
   }
+
+  const fallback = searchMemoryCandidatesWithLimit(
+    db, projectId, now, includeHistory, filter, tags, FTS_CANDIDATE_LIMIT,
+  );
 
   // UNION FTS hits (first) with the fallback scan, deduplicated by id and
   // capped at the same total limit FTS would have returned.

@@ -7,7 +7,15 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `sessionmem search` accepts repeated `--tag` filters. `--compact` returns short previews
+  and IDs without updating access counts. Use `show <id>` to read the full memory.
+
 ### Fixed
+
+- Searches with one to four keyword hits no longer load an entire project's recent memories
+  to fill a bounded candidate list.
 
 - A session summary can no longer overwrite another project's memory or replace an unrelated
   fact. Capturing a mix of numbered and unnumbered events no longer silently drops events.
