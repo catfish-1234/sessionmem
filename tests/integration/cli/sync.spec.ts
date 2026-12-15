@@ -141,6 +141,81 @@ describe("sync command (TEAM-01)", () => {
     expect(a1.author).toBe("alice");
   });
 
+  it("sync round-trips tags and expiry, allows legacy null metadata, skips invalid records, and excludes expired rows", async () => {
+    const alice = track(createTeamUserContext({ username: "alice", projectId: "proj" }));
+    const bob = track(createTeamUserContext({ username: "bob", projectId: "proj" }));
+    const write = async (
+      memoryId: string,
+      options: { tags?: string[]; expiresAt?: string } = {},
+    ) => alice.service.storeMemory({
+      memoryId,
+      projectId: "proj",
+      sessionId: "metadata-session",
+      sourceAdapter: "test",
+      kind: "fact",
+      content: `content for ${memoryId}`,
+      importance: 5,
+      ...options,
+    });
+    expect((await write("sync-metadata", {
+      tags: ["shared", "review"],
+      expiresAt: "2096-02-29T00:00:00.123Z",
+    })).ok).toBe(true);
+    expect((await write("sync-legacy")).ok).toBe(true);
+    expect((await write("sync-expired", {
+      tags: ["expired"],
+      expiresAt: "2000-01-01T00:00:00Z",
+    })).ok).toBe(true);
+    vi.spyOn(console, "log").mockImplementation(() => {});
+
+    const sharedPath = trackDir(withSharedDir());
+    const configPath = teamConfig({ enabled: true, sharedPath });
+    await syncCommand(alice, { configPath });
+
+    const snapshotPath = join(sharedPath, "proj", "alice.json");
+    const snapshot = JSON.parse(readFileSync(snapshotPath, "utf8")) as Array<Record<string, unknown>>;
+    expect(snapshot.map((record) => record.id)).not.toContain("sync-expired");
+    expect(snapshot.find((record) => record.id === "sync-metadata")).toMatchObject({
+      tags: ["shared", "review"],
+      expiresAt: "2096-02-29T00:00:00.123Z",
+    });
+    expect(snapshot.find((record) => record.id === "sync-legacy")).toMatchObject({
+      tags: null,
+      expiresAt: null,
+    });
+
+    const bobDir = join(sharedPath, "proj");
+    const invalidRecord = {
+      ...snapshot.find((record) => record.id === "sync-metadata"),
+      id: "sync-invalid",
+      tags: ["x".repeat(51)],
+    };
+    writeFileSync(join(bobDir, "carol.json"), JSON.stringify([
+      { ...snapshot.find((record) => record.id === "sync-metadata"), id: "sync-null-metadata", tags: null, expiresAt: null },
+      invalidRecord,
+      { ...snapshot.find((record) => record.id === "sync-metadata"), id: "sync-invalid-month", expiresAt: "2099-13-01T00:00:00Z" },
+      { ...snapshot.find((record) => record.id === "sync-metadata"), id: "sync-invalid-day", expiresAt: "2099-02-29T00:00:00Z" },
+    ]), "utf8");
+
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    await syncCommand(bob, { configPath });
+
+    expect(bob.db.prepare("SELECT tags, expires_at FROM memories WHERE id = ?").get("sync-metadata")).toEqual({
+      tags: JSON.stringify(["shared", "review"]),
+      expires_at: "2096-02-29T00:00:00.123Z",
+    });
+    expect(bob.db.prepare("SELECT tags, expires_at FROM memories WHERE id = ?").get("sync-legacy")).toEqual({
+      tags: null,
+      expires_at: null,
+    });
+    expect(bob.db.prepare("SELECT tags, expires_at FROM memories WHERE id = ?").get("sync-null-metadata")).toEqual({
+      tags: null,
+      expires_at: null,
+    });
+    expect(bob.db.prepare("SELECT id FROM memories WHERE id IN ('sync-invalid', 'sync-invalid-month', 'sync-invalid-day')").all()).toEqual([]);
+    expect(error.mock.calls.flat().join(" ")).toContain("Skipping invalid record in carol.json");
+  });
+
   it("prints the exact D-16 summary string", async () => {
     const alice = track(createTeamUserContext({ username: "alice", projectId: "proj" }));
     const bob = track(createTeamUserContext({ username: "bob", projectId: "proj" }));

@@ -78,6 +78,28 @@ describe("progressive disclosure service", () => {
     expect((await service.searchMemoryIndex({ projectId: "p", query: "VS Code" })).memories.map(m => m.id)).not.toContain("old");
     expect((await service.searchMemoryIndex({ projectId: "p", query: "VS Code", includeHistory: true })).memories.map(m => m.id)).toContain("old");
   });
+  it("filters both full and compact searches by all tags before applying top K", async () => {
+    for (let i = 0; i < 55; i++) {
+      const id = `tag-no-${i}`;
+      const content = `orion marker ${"orion marker ".repeat(8)} ${id}`;
+      insertMemory(db, { id, project_id: "p", session_id: id, source_adapter: "test", kind: "fact", content,
+        normalized_content: content.toLowerCase(), importance: 5, tags: JSON.stringify(["other"]) });
+    }
+    insertMemory(db, { id: "tag-match", project_id: "p", session_id: "tag-match", source_adapter: "test", kind: "fact",
+      content: "orion marker tagged record", normalized_content: "orion marker tagged record", importance: 5, tags: JSON.stringify(["wanted", "required"]) });
+    insertMemory(db, { id: "tag-partial", project_id: "p", session_id: "tag-partial", source_adapter: "test", kind: "fact",
+      content: "orion marker partial tag record", normalized_content: "orion marker partial tag record", importance: 5, tags: JSON.stringify(["wanted"]) });
+    insertMemory(db, { id: "tag-null", project_id: "p", session_id: "tag-null", source_adapter: "test", kind: "fact",
+      content: "orion marker untagged record", normalized_content: "orion marker untagged record", importance: 5, tags: null });
+
+    const request = { projectId: "p", query: "orion marker", tags: ["wanted", "required"], limit: 1 };
+    const full = await service.retrieveMemories({ ...request, mode: "on-demand" });
+    const compact = await service.searchMemoryIndex(request);
+    expect(full.memories.map(memory => memory.id)).toEqual(["tag-match"]);
+    expect(compact.memories.map(memory => memory.id)).toEqual(["tag-match"]);
+    expect(compact.hasMore).toBe(false);
+  });
+
   it("rejects oversized and fractional search limits", async () => {
     for (const limit of [0, 51, 1.5]) expect(await service.call("searchMemoryIndex", { projectId: "p", query: "atlas", limit })).toMatchObject({ ok: false, error: { code: "VALIDATION" } });
   });

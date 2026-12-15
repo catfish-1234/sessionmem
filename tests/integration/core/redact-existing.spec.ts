@@ -72,6 +72,32 @@ describe("redactExisting core operation", () => {
     db.close();
   });
 
+  it("scrubs expired memories in both dry-run and apply modes", async () => {
+    const db = openDb();
+    const service = createMemoryCoreService({ db });
+    seedRaw(db, "expired-secret", "key sk-abcdefghijkl");
+    db.prepare("UPDATE memories SET expires_at = ? WHERE id = ?")
+      .run("2000-01-01T00:00:00.000Z", "expired-secret");
+
+    const dryRun = await service.call("redactExisting", {
+      projectId: PROJECT_ID,
+      apply: false,
+    });
+    expect(dryRun).toMatchObject({ ok: true, scanned: 1, matched: 1, updated: 0 });
+
+    const applied = await service.call("redactExisting", {
+      projectId: PROJECT_ID,
+      apply: true,
+    });
+    expect(applied).toMatchObject({ ok: true, scanned: 1, matched: 1, updated: 1 });
+    const row = db.prepare("SELECT content FROM memories WHERE id = ?")
+      .get("expired-secret") as { content: string };
+    expect(row.content).toContain("[REDACTED_API_KEY]");
+    expect(row.content).not.toContain("sk-abcdefghijkl");
+
+    db.close();
+  });
+
   it("apply re-embeds: the stored vector tracks the redacted text, not the secret", async () => {
     const db = openDb();
     const service = createMemoryCoreService({ db });
