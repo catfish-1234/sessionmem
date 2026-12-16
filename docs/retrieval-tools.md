@@ -24,6 +24,8 @@ characters. They can omit qualifiers from longer memories; read the full body
 before relying on a fact. No summaries or inference are generated for these tools.
 Search scores are rounded to four decimal places. Search uses the same ranker as
 `retrieveMemories`, without its startup formatting or access-counter updates.
+Both searches require every requested tag to match exactly. The tag filter
+runs before candidate limits, so unrelated memories cannot fill the page.
 
 Index `hasMore` describes the bounded retrieval candidate pool, not an exhaustive
 store count. Timeline `hasMore` means more visible records exist outside the

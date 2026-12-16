@@ -40,7 +40,7 @@ sessionmem sync
 
 Each `sync` runs two steps:
 
-1. **Push**: writes a full snapshot of this project's local memories to
+1. **Push**: writes a snapshot of this project's unexpired memories to
    `{sharedPath}/{project_id}/{username}.json`. The write is atomic (a temp file
    is written in the same directory and then renamed) so teammates don't read a
    partly written snapshot.
@@ -76,7 +76,9 @@ Your own memories have no prefix. Older memories with an empty author also have 
 
 When the same memory id exists locally and in a teammate's snapshot, `sync` resolves it as follows:
 
-- **Content**: sync uses last-write-wins by id, keeping the most recent content.
+- **Content, tags and expiry**: sync uses last-write-wins. An older snapshot cannot replace
+  a newer local edit.
+  If two stores used different IDs for the same session summary, the local ID stays.
 - **Importance**: a teammate's snapshot cannot lower your local copy's importance score.
 - **Cross-project id collisions**: records whose ids already belong to a different project are skipped.
 - **Redaction**: every pulled record is checked again using your secret redaction policy.

@@ -5,6 +5,7 @@ import { indexMemoryKnowledge, replaceMemoryKnowledge } from "./knowledgeRepo.js
 import { indexMemorySupersessions, reconcileProjectSupersessions } from "./supersessionRepo.js";
 import type { TimedFactSource } from "../extract/factClaims.js";
 import type { Knowledge } from "../extract/knowledge.js";
+import { DomainError } from "../api/errors.js";
 
 interface MemoryRepoStatements {
   insertMemory: Statement;
@@ -16,6 +17,8 @@ interface MemoryRepoStatements {
   listAllIds: Statement;
   selectById: Statement;
   selectOwner: Statement;
+  selectMemoryKindById: Statement;
+  selectSummaryIdBySession: Statement;
   deleteById: Statement;
   countOlderThan: Statement;
   deleteOlderThan: Statement;
@@ -144,7 +147,7 @@ function getStatements(db: Database): MemoryRepoStatements {
       access_count, last_accessed, created_at, updated_at
     FROM memories
     WHERE project_id = ?
-      AND (expires_at IS NULL OR expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+      AND (? = 1 OR expires_at IS NULL OR expires_at > strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
     ORDER BY updated_at DESC, id ASC
   `),
     // Lightweight projection for token-savings accounting: only `content` is
@@ -175,6 +178,11 @@ function getStatements(db: Database): MemoryRepoStatements {
       LIMIT 1
     `),
     selectOwner: db.prepare("SELECT project_id FROM memories WHERE id = ?"),
+    selectMemoryKindById: db.prepare("SELECT project_id, kind FROM memories WHERE id = ?"),
+    selectSummaryIdBySession: db.prepare(`
+      SELECT id FROM memories
+      WHERE project_id = ? AND session_id = ? AND kind = 'summary'
+    `),
     deleteById: db.prepare("DELETE FROM memories WHERE project_id = ? AND id = ?"),
     countOlderThan: db.prepare(`
       SELECT COUNT(*) AS count
@@ -292,12 +300,18 @@ export function upsertSessionSummaryMemory(
 ): void {
   assertImportance(input.importance);
   db.transaction(() => {
+    const existing = getStatements(db).selectMemoryKindById.get(input.id) as
+      | { project_id: string; kind: string }
+      | undefined;
+    if (existing && (existing.project_id !== input.project_id || existing.kind !== "summary")) {
+      throw new DomainError("CONFLICT", `Memory id is already used: ${input.id}`);
+    }
     if (input.scope !== undefined) recordSessionScope(db, input.project_id, input.session_id, input.scope);
     getStatements(db).upsertSessionSummary.run(toParams({ ...input, kind: "summary" }));
     if (knowledge) replaceMemoryKnowledge(db, input.id, knowledge);
     else indexMemoryKnowledge(db, input.id, input.content);
     indexMemorySupersessions(db, input.id, input.content, factSource);
-  })();
+  }).immediate();
 }
 
 /**
@@ -331,11 +345,26 @@ export function upsertPulledMemory(db: Database, input: InsertMemoryInput): void
   })();
 }
 
+export function mergePulledImportance(
+  db: Database,
+  projectId: string,
+  memoryId: string,
+  importance: number,
+): void {
+  assertImportance(importance);
+  db.prepare(`
+    UPDATE memories
+    SET importance = MAX(importance, ?)
+    WHERE project_id = ? AND id = ? AND importance < ?
+  `).run(importance, projectId, memoryId, importance);
+}
+
 export function listMemoriesByProject(
   db: Database,
   projectId: string,
+  includeExpired = false,
 ): MemoryRecord[] {
-  return getStatements(db).listByProject.all(projectId) as MemoryRecord[];
+  return getStatements(db).listByProject.all(projectId, includeExpired ? 1 : 0) as MemoryRecord[];
 }
 
 /**
@@ -382,6 +411,16 @@ export function getMemoryOwnerProjectId(
     | { project_id: string }
     | undefined;
   return row?.project_id;
+}
+export function getSessionSummaryMemoryId(
+  db: Database,
+  projectId: string,
+  sessionId: string,
+): string | undefined {
+  const row = getStatements(db).selectSummaryIdBySession.get(projectId, sessionId) as
+    | { id: string }
+    | undefined;
+  return row?.id;
 }
 
 /**
