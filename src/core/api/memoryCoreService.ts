@@ -21,6 +21,8 @@ import {
   deleteMemoryById,
   getMemoryOwnerProjectId,
   getMemoryRecordById,
+  getSessionSummaryMemoryId,
+  mergePulledImportance,
   incrementAccessCounts,
   insertMemory,
   listMemoriesByProject,
@@ -351,7 +353,7 @@ export function createMemoryCoreService(deps: CreateMemoryCoreServiceDeps) {
     try {
       const embedder = await semanticEmbedder();
       if (embedder) semanticCandidates = await searchSemanticMemories(db, parsed.projectId, parsed.query,
-        now, includeHistory, embedder, parsed.scope !== undefined && parsed.scopeMode !== "boost" ? { scope: parsed.scope } : undefined);
+        now, includeHistory, embedder, parsed.scope !== undefined && parsed.scopeMode !== "boost" ? { scope: parsed.scope } : undefined, parsed.tags);
     } catch { semanticWarning(); }
     const rankedAll = retrieveMemories({
       db,
@@ -371,23 +373,10 @@ export function createMemoryCoreService(deps: CreateMemoryCoreServiceDeps) {
       limit,
       now,
       semanticCandidates,
+      tags: parsed.tags,
     });
 
-    // Optional tag filter: keep a memory only when its stored tags contain ALL
-    // requested tags. The semantic candidate projection omits tags, so re-read
-    // each row's tags by id (this is an explicit, infrequent filter path).
-    const ranked =
-      parsed.tags && parsed.tags.length > 0
-        ? rankedAll.filter((m) => {
-          const rec = getMemoryRecordById(db, parsed.projectId, m.id);
-          const recTags: string[] = rec?.tags
-            ? (JSON.parse(rec.tags) as string[])
-            : [];
-          return parsed.tags!.every((t) => recTags.includes(t));
-        })
-        : rankedAll;
-
-    return ranked.slice(0, limit);
+    return rankedAll.slice(0, limit);
   }
 
   const methods: {
@@ -414,19 +403,38 @@ export function createMemoryCoreService(deps: CreateMemoryCoreServiceDeps) {
         // maximum. Read it once inside the transaction and increment locally so
         // a multi-event batch stays contiguous.
         let nextIndex: number | undefined;
+        let nextIndexExhausted = false;
+        const reservedIndices = new Set(parsed.events.flatMap(event =>
+          event.eventIndex === undefined ? [] : [event.eventIndex]));
         for (const event of parsed.events) {
           const redactedPayload = applyRedaction(event.payloadJson, {
             redactionEnabled,
           }).text;
           let eventIndex = event.eventIndex;
           if (eventIndex === undefined) {
+            if (nextIndexExhausted) {
+              throw new DomainError("VALIDATION", "No safe session event index remains");
+            }
             nextIndex ??= nextSessionEventIndex(
               db,
               parsed.projectId,
               parsed.sessionId,
             );
+            while (reservedIndices.has(nextIndex)) {
+              if (nextIndex === Number.MAX_SAFE_INTEGER) {
+                throw new DomainError("VALIDATION", "No safe session event index remains");
+              }
+              nextIndex += 1;
+            }
+            if (!Number.isSafeInteger(nextIndex)) {
+              throw new DomainError("VALIDATION", "No safe session event index remains");
+            }
             eventIndex = nextIndex;
-            nextIndex += 1;
+            if (nextIndex === Number.MAX_SAFE_INTEGER) {
+              nextIndexExhausted = true;
+            } else {
+              nextIndex += 1;
+            }
           }
           written += insertSessionEvent(db, {
             id: event.id,
@@ -716,7 +724,7 @@ export function createMemoryCoreService(deps: CreateMemoryCoreServiceDeps) {
 
     async exportMemories(request) {
       const parsed = parseRequest(exportMemoriesRequestSchema, request);
-      const memories = listMemoriesByProject(db, parsed.projectId);
+      const memories = listMemoriesByProject(db, parsed.projectId, parsed.includeExpired);
 
       return {
         ok: true,
@@ -764,6 +772,14 @@ export function createMemoryCoreService(deps: CreateMemoryCoreServiceDeps) {
             continue;
           }
 
+          if (
+            memory.kind === "summary" &&
+            getSessionSummaryMemoryId(db, parsed.projectId, memory.sessionId) !== undefined
+          ) {
+            skippedExisting += 1;
+            continue;
+          }
+
           // Redact each record before embedding/upsert so secrets never persist
           // and the embedding reflects the redacted text.
           const redaction = applyRedaction(memory.content, {
@@ -796,6 +812,8 @@ export function createMemoryCoreService(deps: CreateMemoryCoreServiceDeps) {
                 ? memory.author
                 : localAuthor,
             origin_project_id: memory.originProjectId ?? null,
+            tags: memory.tags == null ? null : JSON.stringify(memory.tags),
+            expires_at: memory.expiresAt ?? null,
             created_at: clampDateToNow(memory.createdAt) ?? undefined,
             updated_at: clampDateToNow(memory.updatedAt) ?? undefined,
           });
@@ -846,10 +864,29 @@ export function createMemoryCoreService(deps: CreateMemoryCoreServiceDeps) {
             continue;
           }
 
+          const existingSummaryId = memory.kind === "summary"
+            ? getSessionSummaryMemoryId(db, parsed.projectId, memory.sessionId)
+            : undefined;
+          const targetId = existingSummaryId ?? memory.id;
+          const existing = getMemoryRecordById(db, parsed.projectId, targetId);
+          if (
+            existing &&
+            (existing.kind === "summary") !== (memory.kind === "summary")
+          ) {
+            continue;
+          }
+
           // An id already owned by THIS project is an update; otherwise a
           // brand-new insert. Snapshotting per-id keeps the count correct even
           // when the same id appears across multiple teammate files.
-          const isUpdate = ownerProjectId !== undefined;
+          const isUpdate = existing !== undefined;
+
+          const updatedAt = clampDateToNow(memory.updatedAt);
+          if (existing && updatedAt !== null && updatedAt <= existing.updated_at) {
+            mergePulledImportance(db, parsed.projectId, targetId, memory.importance);
+            pulledUpdated += 1;
+            continue;
+          }
 
           // Re-run redaction on every pulled record regardless of the
           // teammate's redaction setting (4th write path), then re-embed the
@@ -864,7 +901,7 @@ export function createMemoryCoreService(deps: CreateMemoryCoreServiceDeps) {
           const embedding = deterministicEmbed(redaction.text, dimension);
           upsertPulledMemory(db, {
             scope: memory.scope,
-            id: memory.id,
+            id: targetId,
             // LOCAL project_id so merged rows are retrievable in the pulling
             // user's project (Open Q4).
             project_id: parsed.projectId,
@@ -887,8 +924,10 @@ export function createMemoryCoreService(deps: CreateMemoryCoreServiceDeps) {
             // its explicit originProjectId if present, else the record's own
             // incoming projectId (Open Q4).
             origin_project_id: memory.originProjectId ?? memory.projectId,
+            tags: memory.tags == null ? null : JSON.stringify(memory.tags),
+            expires_at: memory.expiresAt ?? null,
             created_at: clampDateToNow(memory.createdAt) ?? undefined,
-            updated_at: clampDateToNow(memory.updatedAt) ?? undefined,
+            updated_at: updatedAt ?? undefined,
           });
 
           if (isUpdate) {
@@ -942,7 +981,7 @@ export function createMemoryCoreService(deps: CreateMemoryCoreServiceDeps) {
 
       // One-time scrub of pre-existing rows. Dry-run by default:
       // apply=false reports matches and previews but writes nothing.
-      const memories = listMemoriesByProject(db, parsed.projectId);
+      const memories = listMemoriesByProject(db, parsed.projectId, true);
 
       let matched = 0;
       let updated = 0;
@@ -1041,12 +1080,10 @@ export function createMemoryCoreService(deps: CreateMemoryCoreServiceDeps) {
       const parsed = parseRequest(batchStoreMemoryRequestSchema, request);
       syncCustomRedaction();
 
-      const uniqueSessions = new Set(parsed.memories.map((m) => m.sessionId));
-      const sessionOverLimit = new Set<string>();
-      for (const sid of uniqueSessions) {
-        const count = countMemoriesBySession(db, sid, parsed.projectId);
-        if (count >= SESSION_WRITE_SOFT_LIMIT) {
-          sessionOverLimit.add(sid);
+      const sessionWriteCounts = new Map<string, number>();
+      for (const item of parsed.memories) {
+        if (!sessionWriteCounts.has(item.sessionId)) {
+          sessionWriteCounts.set(item.sessionId, countMemoriesBySession(db, item.sessionId, parsed.projectId));
         }
       }
 
@@ -1135,9 +1172,11 @@ export function createMemoryCoreService(deps: CreateMemoryCoreServiceDeps) {
               }
 
               const itemWarningCodes = [...redaction.warningCodes];
-              if (sessionOverLimit.has(item.sessionId)) {
+              const sessionWriteCount = sessionWriteCounts.get(item.sessionId)!;
+              if (sessionWriteCount >= SESSION_WRITE_SOFT_LIMIT) {
                 itemWarningCodes.push("session_write_limit_warning");
               }
+              sessionWriteCounts.set(item.sessionId, sessionWriteCount + 1);
 
               results.push({
                 memoryId: item.memoryId,

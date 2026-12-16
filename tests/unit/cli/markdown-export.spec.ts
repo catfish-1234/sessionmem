@@ -56,6 +56,14 @@ describe("renderMemoriesMarkdown", () => {
     expect(everything).toContain("minor note");
   });
 
+  it("compares expiry timestamps by their actual UTC date", () => {
+    const out = renderMemoriesMarkdown([
+      memory({ content: "expires at the cutoff", expiresAt: "2026-11-17T12:00:00Z" }),
+    ], { projectId: "p", generatedAt: NOW });
+
+    expect(out).not.toContain("expires at the cutoff");
+  });
+
   it("renders untrusted content inert: no HTML, no fences, no headings, no hidden characters", () => {
     const hostile = [
       "<img src=x onerror=alert(1)> & <script>steal()</script>",

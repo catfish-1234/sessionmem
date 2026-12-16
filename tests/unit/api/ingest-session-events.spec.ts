@@ -139,6 +139,80 @@ describe("ingestSessionEvents (HIGH-2: transactional + deduped)", () => {
     db.close();
   });
 
+  it("reserves explicit indices while assigning omitted indices", async () => {
+    const db = openDb();
+    const service = createMemoryCoreService({ db });
+
+    const result = await service.ingestSessionEvents({
+      projectId: "proj-mixed",
+      sessionId: "sess-mixed",
+      events: [
+        { id: "auto-first", eventType: "tool_use", payloadJson: "{}" },
+        { id: "explicit-zero", eventIndex: 0, eventType: "tool_use", payloadJson: "{}" },
+        { id: "explicit-two", eventIndex: 2, eventType: "tool_use", payloadJson: "{}" },
+        { id: "auto-after", eventType: "tool_use", payloadJson: "{}" },
+      ],
+    });
+
+    expect(result.ingested).toBe(4);
+    expect(listSessionEventsBySession(db, "proj-mixed", "sess-mixed").map(event => [event.id, event.event_index]))
+      .toEqual([["explicit-zero", 0], ["auto-first", 1], ["explicit-two", 2], ["auto-after", 3]]);
+
+    db.close();
+  });
+
+  it("accepts MAX_SAFE_INTEGER explicitly but rolls back before assigning beyond it", async () => {
+    const db = openDb();
+    const service = createMemoryCoreService({ db });
+
+    const explicit = await service.ingestSessionEvents({
+      projectId: "proj-safe-max",
+      sessionId: "sess-safe-max",
+      events: [{
+        id: "explicit-max-stored",
+        eventIndex: Number.MAX_SAFE_INTEGER,
+        eventType: "tool_use",
+        payloadJson: "{}",
+      }],
+    });
+    expect(explicit.ingested).toBe(1);
+    expect(listSessionEventsBySession(db, "proj-safe-max", "sess-safe-max")[0]?.event_index)
+      .toBe(Number.MAX_SAFE_INTEGER);
+
+    await expect(service.ingestSessionEvents({
+      projectId: "proj-safe-max",
+      sessionId: "sess-safe-max",
+      events: [
+        {
+          id: "rollback-before-overflow",
+          eventIndex: 0,
+          eventType: "tool_use",
+          payloadJson: "{}",
+        },
+        {
+          id: "overflow-explicit-max",
+          eventIndex: Number.MAX_SAFE_INTEGER,
+          eventType: "tool_use",
+          payloadJson: "{}",
+        },
+        { id: "auto-overflow-first", eventType: "tool_use", payloadJson: "{}" },
+        { id: "auto-overflow-second", eventType: "tool_use", payloadJson: "{}" },
+      ],
+    })).rejects.toMatchObject({ code: "VALIDATION" });
+    expect(countAllSessionEvents(db, "proj-safe-max")).toBe(1);
+    expect(listSessionEventsBySession(db, "proj-safe-max", "sess-safe-max").map(event => [event.id, event.event_index]))
+      .toEqual([["explicit-max-stored", Number.MAX_SAFE_INTEGER]]);
+
+    await expect(service.ingestSessionEvents({
+      projectId: "proj-safe-max",
+      sessionId: "sess-safe-max",
+      events: [{ id: "auto-after-overflow", eventType: "tool_use", payloadJson: "{}" }],
+    })).rejects.toMatchObject({ code: "VALIDATION" });
+    expect(countAllSessionEvents(db, "proj-safe-max")).toBe(1);
+
+    db.close();
+  });
+
   it("redacts secrets from payloadJson before storing", async () => {
     const db = openDb();
     const service = createMemoryCoreService({ db });

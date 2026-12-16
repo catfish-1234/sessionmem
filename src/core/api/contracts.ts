@@ -27,6 +27,7 @@ const memoryKindSchema = z.preprocess(
   (value) => (value === "architecture" ? "decision" : value),
   z.enum(MEMORY_KINDS),
 );
+const utcExpirySchema = z.iso.datetime();
 
 /** Upper bound on stored memory content length (characters). */
 export const MAX_CONTENT_LENGTH = 10000;
@@ -188,7 +189,7 @@ export const storeMemoryRequestSchema = z.object({
   // setting (override > config.json > default precedence).
   redactionEnabled: z.boolean().optional(),
   tags: z.array(z.string().min(1).max(50)).max(10).optional(),
-  expiresAt: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/, "must be UTC ISO timestamp").optional(),
+  expiresAt: utcExpirySchema.optional(),
 });
 
 export const retrieveMemoriesRequestSchema = z.object({
@@ -261,7 +262,7 @@ export const updateMemoryFieldsSchema = z.object({
   kind: memoryKindSchema.optional(),
   importance: z.number().int().min(1).max(10).optional(),
   tags: z.array(z.string().min(1).max(50)).max(10).nullable().optional(),
-  expiresAt: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/, "must be UTC ISO timestamp").nullable().optional(),
+  expiresAt: utcExpirySchema.nullable().optional(),
   redactionEnabled: z.boolean().optional(),
 });
 
@@ -272,6 +273,7 @@ export const updateMemoryRequestSchema = updateMemoryFieldsSchema.refine(
 
 export const exportMemoriesRequestSchema = z.object({
   projectId: z.string().min(1),
+  includeExpired: z.boolean().optional(),
 });
 
 export const importMemoryRecordSchema = z.object({
@@ -314,6 +316,8 @@ export const importMemoryRecordSchema = z.object({
   // stored only (never rendered into the startup injection), so unlike `author`
   // it needs no control-character stripping — just a length cap.
   originProjectId: z.string().max(200).nullable().optional(),
+  tags: z.array(z.string().min(1).max(50)).max(10).nullable().optional(),
+  expiresAt: utcExpirySchema.nullable().optional(),
   createdAt: z
     .string()
     .regex(
@@ -522,7 +526,7 @@ export const batchStoreMemoryItemSchema = z.object({
   importance: z.number().int().min(1).max(10),
   redactionEnabled: z.boolean().optional(),
   tags: z.array(z.string().min(1).max(50)).max(10).optional(),
-  expiresAt: z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d+)?Z$/, "must be UTC ISO timestamp").optional(),
+  expiresAt: utcExpirySchema.optional(),
 });
 
 export const batchStoreMemoryRequestSchema = z.object({

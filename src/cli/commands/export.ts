@@ -50,6 +50,7 @@ export async function exportCommand(
 
   const res = await context.service.call("exportMemories", {
     projectId: context.projectId,
+    ...(format === "markdown" && options.includeExpired ? { includeExpired: true } : {}),
   });
 
   if (!res.ok) {

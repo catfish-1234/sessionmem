@@ -35,6 +35,7 @@ export interface RetrieveMemoriesInput extends ScopeSelection {
   limit?: number;
   now?: Date;
   includeHistory?: boolean;
+  tags?: string[];
   semanticCandidates?: SemanticCandidate[];
   temporalRetrieval?: boolean;
   entityLinkBoost?: boolean;
@@ -128,28 +129,33 @@ export function retrieveMemories(
     now,
     includeHistory,
     scopeFilter,
+    input.tags,
   );
   const candidates = [...lexicalCandidates];
   const ids = new Set(candidates.map(c => c.id));
   const entityMatches = input.entityLinkBoost || additive || input.entityBoost
-    ? linkedEntityScores(input.db, input.projectId, queryText, now, includeHistory, additive, scopeFilter)
+    ? linkedEntityScores(input.db, input.projectId, queryText, now, includeHistory, additive, scopeFilter, input.tags)
     : new Map<string, number>();
   // Keep the older coverage/fusion experiment independent of the positive boost.
   const linked = input.entityLinkBoost || additive ? entityMatches : new Map<string, number>();
-  for (const candidate of searchMemoryCandidatesByIds(input.db, input.projectId, [...entityMatches.keys()].slice(0, 50), now, includeHistory, scopeFilter)) {
+  for (const candidate of searchMemoryCandidatesByIds(input.db, input.projectId, [...entityMatches.keys()].slice(0, 50), now, includeHistory, scopeFilter, input.tags)) {
     if (!ids.has(candidate.id)) { candidates.push(candidate); ids.add(candidate.id); }
   }
-  const semanticCandidates = scopeFilter
-    ? searchMemoryCandidatesByIds(input.db, input.projectId, input.semanticCandidates?.map(row => row.candidate.id) ?? [], now, includeHistory, scopeFilter)
-    : input.semanticCandidates?.map(row => row.candidate) ?? [];
+  const semanticRows = input.semanticCandidates ?? [];
+  const semanticCandidates = scopeFilter || input.tags?.length
+    ? searchMemoryCandidatesByIds(input.db, input.projectId, semanticRows.map(row => row.candidate.id), now, includeHistory, scopeFilter, input.tags)
+    : semanticRows.map(row => row.candidate);
   for (const candidate of semanticCandidates) {
     if (!ids.has(candidate.id)) { candidates.push(candidate); ids.add(candidate.id); }
   }
-  const dense = new Map(input.semanticCandidates?.map(c => [c.candidate.id, c.similarity]));
+  const semanticIds = new Set(semanticCandidates.map(candidate => candidate.id));
+  const dense = new Map(semanticRows
+    .filter(row => semanticIds.has(row.candidate.id))
+    .map(row => [row.candidate.id, row.similarity]));
   const decayedCandidates = decayOldBoosts(candidates, now);
   const dimension = resolveEmbeddingDimension(candidates);
   const queryVector = deterministicEmbed(queryText, dimension).vector;
-  const overlap = entityOverlap(input.db, input.projectId, queryText, now, scopeFilter);
+  const overlap = entityOverlap(input.db, input.projectId, queryText, now, scopeFilter, input.tags);
   const scopeMatches = input.scope !== undefined && input.scopeMode === "boost"
     ? matchingScopeIds(input.db, input.projectId, candidates.map(row => row.id), input.scope) : new Set<string>();
   const temporal = intent.kind !== "none" ? memoryTemporalMetadata(input.db, input.projectId, candidates.map(c => c.id)) : new Map();

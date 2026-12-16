@@ -32,6 +32,7 @@ const CLI_PATH = join(process.cwd(), "dist", "cli", "index.js");
 const PROJECT_ID = "entrypoint-test-project";
 const SEEDED_IDS = ["e2e-mem-001", "e2e-mem-002", "e2e-mem-003"];
 const CTX_TYPE_ERROR = "Cannot read properties of undefined";
+const COMPACT_TAIL = "compact-summary-omitted-tail-unique";
 
 interface RunResult {
   stdout: string;
@@ -48,8 +49,9 @@ async function seedDb(dbPath: string, projectId: string): Promise<void> {
     sessionId: "session-1",
     sourceAdapter: "codex",
     kind: "fact",
-    content: "User prefers TypeScript strict mode with NodeNext resolution.",
+    content: `Project memory: User prefers TypeScript strict mode with NodeNext resolution. ${"Additional project detail ".repeat(8)}${COMPACT_TAIL}`,
     importance: 7,
+    tags: ["cli", "language"],
   });
   await service.storeMemory({
     memoryId: SEEDED_IDS[1],
@@ -57,8 +59,9 @@ async function seedDb(dbPath: string, projectId: string): Promise<void> {
     sessionId: "session-1",
     sourceAdapter: "codex",
     kind: "decision",
-    content: "Use vitest for all unit and integration tests.",
+    content: "Project memory: Use vitest for all unit and integration tests.",
     importance: 8,
+    tags: ["cli", "testing"],
   });
   await service.storeMemory({
     memoryId: SEEDED_IDS[2],
@@ -141,6 +144,102 @@ describe("cli entrypoint (spawned dist/cli/index.js)", () => {
     expect(r.stdout + r.stderr).not.toContain(CTX_TYPE_ERROR);
     // No zod limit-type validation error
     expect(r.stderr.toLowerCase()).not.toMatch(/expected number/);
+  });
+  it("compact search supports repeated tags, JSON, and returns index rows with hasMore", async () => {
+    const beforeDb = openDb({ dbPath });
+    const beforeAccessCount = beforeDb.prepare("SELECT SUM(access_count) AS count FROM memories").get();
+    beforeDb.close();
+    const r = await runCli(["search", "project", "--compact", "--json", "--limit", "1", "--tag", "cli", "--tag", "cli"], baseEnv);
+    expect(r.exitCode).toBe(0);
+    const result = JSON.parse(r.stdout);
+    expect(result).toMatchObject({ query: "project", hasMore: true });
+    expect(result.memories).toHaveLength(1);
+    expect(result.memories[0]).toHaveProperty("summary");
+    expect(result.memories[0]).not.toHaveProperty("content");
+    expect(result.memories[0].id).toBe(SEEDED_IDS[0]);
+    expect(r.stdout).not.toContain(COMPACT_TAIL);
+    expect(r.stdout + r.stderr).not.toContain(CTX_TYPE_ERROR);
+
+    const mixed = await runCli(["search", "project", "--compact", "--json", "--tag", "cli", "--tag", "cli"], baseEnv);
+    expect(JSON.parse(mixed.stdout).memories.map((memory: { id: string }) => memory.id).sort())
+      .toEqual(SEEDED_IDS.slice(0, 2).sort());
+    const db = openDb({ dbPath });
+    expect(db.prepare("SELECT SUM(access_count) AS count FROM memories").get()).toEqual(beforeAccessCount);
+    db.close();
+  });
+
+  it("normal and compact search require every repeated tag and return valid empty results", async () => {
+    const taggedPath = tempPath(".db");
+    const db = openDb({ dbPath: taggedPath });
+    const service = createMemoryCoreService({ db });
+    for (const [memoryId, tags] of [
+      ["all-tags-1", ["alpha", "beta"]],
+      ["all-tags-2", ["alpha", "beta", "extra"]],
+      ["partial-tag", ["alpha"]],
+    ] as const) {
+      await service.storeMemory({
+        memoryId,
+        projectId: PROJECT_ID,
+        sessionId: "tag-session",
+        sourceAdapter: "codex",
+        kind: "fact",
+        content: "repeated tag regression phrase",
+        importance: 7,
+        tags: [...tags],
+      });
+    }
+    db.close();
+    const taggedEnv = { SESSIONMEM_DB_PATH: taggedPath, SESSIONMEM_PROJECT_ID: PROJECT_ID };
+
+    for (const compact of [false, true]) {
+      const args = ["search", "repeated tag regression phrase", "--json", "--tag", "alpha", "--tag", "beta"];
+      if (compact) args.push("--compact");
+      const result = await runCli(args, taggedEnv);
+      expect(result.exitCode).toBe(0);
+      expect(JSON.parse(result.stdout).memories.map((memory: { id: string }) => memory.id).sort())
+        .toEqual(["all-tags-1", "all-tags-2"]);
+
+      const noHitArgs = ["search", "no matching memory phrase", "--json", "--tag", "absent-tag"];
+      if (compact) noHitArgs.push("--compact");
+      const noHit = await runCli(noHitArgs, taggedEnv);
+      expect(noHit.exitCode).toBe(0);
+      expect(JSON.parse(noHit.stdout).memories).toEqual([]);
+    }
+  });
+
+  it("compact search preserves scope filtering and does not boost access counts", async () => {
+    const scopedDb = openDb({ dbPath: tempPath(".db") });
+    const service = createMemoryCoreService({ db: scopedDb });
+    await service.storeMemory({
+      memoryId: "scoped-compact",
+      projectId: PROJECT_ID,
+      sessionId: "scope-session",
+      sourceAdapter: "codex",
+      kind: "fact",
+      content: "scope compact distinctive phrase",
+      importance: 7,
+      scope: "selected",
+      tags: ["compact-tag"],
+    });
+    scopedDb.close();
+
+    const r = await runCli(["search", "scope compact distinctive phrase", "--compact", "--scope", "selected", "--json", "--tag", "compact-tag"], {
+      SESSIONMEM_DB_PATH: tempFiles[tempFiles.length - 1],
+      SESSIONMEM_PROJECT_ID: PROJECT_ID,
+    });
+    expect(r.exitCode).toBe(0);
+    const result = JSON.parse(r.stdout);
+    expect(result.memories.map((memory: { id: string }) => memory.id)).toContain("scoped-compact");
+  });
+
+  it("compact search rejects limits above 50 and defaults to 10", async () => {
+    const invalid = await runCli(["search", "x", "--compact", "--limit", "51"], baseEnv);
+    expect(invalid.exitCode).not.toBe(0);
+    expect(invalid.stderr).toContain("1 to 50");
+    const defaults = await runCli(["search", "TypeScript", "--compact"], baseEnv);
+    expect(defaults.exitCode).toBe(0);
+    expect(defaults.stdout).toContain(SEEDED_IDS[0]);
+    expect(defaults.stdout).not.toContain(COMPACT_TAIL);
   });
 
   it("list prints a table without the ctx-collision TypeError", async () => {
