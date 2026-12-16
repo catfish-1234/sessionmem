@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { createMemoryCoreService } from "../../../src/core/api/memoryCoreService.js";
 import { openDb } from "../../../src/core/storage/db.js";
+import { SESSION_WRITE_SOFT_LIMIT } from "../../../src/core/config/policyConfig.js";
 
 describe("batchStoreMemory", () => {
   it("stores 10 memories in a single call and all exist in DB", async () => {
@@ -92,6 +93,36 @@ describe("batchStoreMemory", () => {
     expect(result.stored).toBe(2);
     expect(result.results[0].memoryId).toBe("z-last");
     expect(result.results[1].memoryId).toBe("a-first");
+  });
+
+  it("warns only after successful writes cross the session soft limit", async () => {
+    const db = openDb();
+    try {
+      const service = createMemoryCoreService({ db });
+      const memories = Array.from({ length: SESSION_WRITE_SOFT_LIMIT + 2 }, (_, i) => ({
+        memoryId: `soft-limit-${i}`,
+        sessionId: "soft-limit-session",
+        sourceAdapter: "test",
+        kind: "fact" as const,
+        content: `memory ${i}`,
+        importance: 5,
+      }));
+      memories[SESSION_WRITE_SOFT_LIMIT - 1] = {
+        ...memories[SESSION_WRITE_SOFT_LIMIT - 1],
+        memoryId: memories[0].memoryId,
+      };
+
+      const result = await service.batchStoreMemory({ projectId: "soft-limit-project", memories });
+
+      expect(result.results[SESSION_WRITE_SOFT_LIMIT - 1].ok).toBe(false);
+      expect(result.results[SESSION_WRITE_SOFT_LIMIT].warningCodes).not.toContain("session_write_limit_warning");
+      expect(result.results[SESSION_WRITE_SOFT_LIMIT + 1].warningCodes).toContain("session_write_limit_warning");
+      expect(result.stored).toBe(SESSION_WRITE_SOFT_LIMIT + 1);
+      const stored = await service.listMemories({ projectId: "soft-limit-project" });
+      expect(stored.total).toBe(SESSION_WRITE_SOFT_LIMIT + 1);
+    } finally {
+      db.close();
+    }
   });
 
   it("applies redaction to batch items", async () => {

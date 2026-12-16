@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import {
   getMemoryRecordById,
+  insertMemory,
   upsertSessionSummaryMemory,
 } from "../../../src/core/storage/memoryRepo.js";
 import { openDb } from "../../../src/core/storage/db.js";
@@ -52,7 +53,49 @@ describe("upsertSessionSummaryMemory ON CONFLICT(id)", () => {
 
     const stored = getMemoryRecordById(db, "proj-summary", "test-summary-1");
     expect(stored?.id).toBe("test-summary-1");
+    db.close();
+  });
 
+  it("rejects a summary id owned by another project before recording scope", () => {
+    const db = openDb();
+    insertMemory(db, {
+      ...baseInput({ id: "owned-memory", sessionId: "other-session" }),
+      project_id: "other-project",
+      kind: "fact",
+      content: "Keep this memory",
+      normalized_content: "keep this memory",
+    });
+
+    expect(() =>
+      upsertSessionSummaryMemory(db, {
+        ...baseInput({ id: "owned-memory", sessionId: "new-session" }),
+        scope: "must-not-be-recorded",
+      }),
+    ).toThrowError("Memory id is already used");
+
+    expect(getMemoryRecordById(db, "other-project", "owned-memory")?.content).toBe("Keep this memory");
+    expect(
+      db.prepare("SELECT COUNT(*) AS count FROM sessions WHERE project_id = ? AND session_id = ?")
+        .get("proj-summary", "new-session"),
+    ).toEqual({ count: 0 });
+    db.close();
+  });
+
+  it("rejects a same-project non-summary id without changing its kind or content", () => {
+    const db = openDb();
+    insertMemory(db, {
+      ...baseInput({ id: "ordinary-memory", sessionId: "ordinary-session" }),
+      kind: "fact",
+      content: "Keep this fact",
+      normalized_content: "keep this fact",
+    });
+
+    expect(() =>
+      upsertSessionSummaryMemory(db, baseInput({ id: "ordinary-memory", sessionId: "new-session" })),
+    ).toThrowError("Memory id is already used");
+
+    const stored = getMemoryRecordById(db, "proj-summary", "ordinary-memory");
+    expect(stored).toMatchObject({ kind: "fact", content: "Keep this fact" });
     db.close();
   });
 });

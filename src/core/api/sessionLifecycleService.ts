@@ -1,8 +1,12 @@
 import type { Database } from "better-sqlite3";
+import { randomUUID } from "node:crypto";
+import { DomainError } from "./errors.js";
 import { captureScope } from "../scopes.js";
 import { deterministicEmbed } from "../embed/deterministicEmbed.js";
 import {
   deleteMemoriesOlderThan as deleteMemoriesOlderThanDefault,
+  getMemoryOwnerProjectId,
+  getSessionSummaryMemoryId,
   upsertSessionSummaryMemory,
 } from "../storage/memoryRepo.js";
 import {
@@ -137,7 +141,7 @@ function storeSummaryMemory(
   db: Database,
   embeddingDimension: number,
   input: {
-    memoryId: string;
+    memoryId?: string;
     projectId: string;
     sessionId: string;
     sourceAdapter: string;
@@ -147,30 +151,41 @@ function storeSummaryMemory(
     factSource: TimedFactSource[];
     scope: string | null;
   },
-): void {
+): string {
   const embedding = deterministicEmbed(input.summary, embeddingDimension);
-  upsertSessionSummaryMemory(db, {
-    scope: input.scope,
-    id: input.memoryId,
-    project_id: input.projectId,
-    session_id: input.sessionId,
-    source_adapter: input.sourceAdapter,
-    kind: "summary",
-    content: input.summary,
-    normalized_content: embedding.normalizedText,
-    importance: 7,
-    embedding: JSON.stringify(embedding.vector),
-    embedding_dim: embedding.dimension,
-    embedding_version: embedding.embeddingVersion,
-    // Session summaries are locally authored.
-    author: input.author,
-    origin_project_id: null,
-  }, input.knowledge, input.factSource);
+  return db.transaction(() => {
+    let memoryId = input.memoryId;
+    if (!memoryId) {
+      memoryId = getSessionSummaryMemoryId(db, input.projectId, input.sessionId);
+      if (!memoryId) {
+        const preferredId = `${input.sessionId}-summary`.slice(0, 200);
+        memoryId = getMemoryOwnerProjectId(db, preferredId) ? `summary-${randomUUID()}` : preferredId;
+        while (getMemoryOwnerProjectId(db, memoryId)) memoryId = `summary-${randomUUID()}`;
+      }
+    }
+    upsertSessionSummaryMemory(db, {
+      scope: input.scope,
+      id: memoryId,
+      project_id: input.projectId,
+      session_id: input.sessionId,
+      source_adapter: input.sourceAdapter,
+      kind: "summary",
+      content: input.summary,
+      normalized_content: embedding.normalizedText,
+      importance: 7,
+      embedding: JSON.stringify(embedding.vector),
+      embedding_dim: embedding.dimension,
+      embedding_version: embedding.embeddingVersion,
+      // Session summaries are locally authored.
+      author: input.author,
+      origin_project_id: null,
+    }, input.knowledge, input.factSource);
+    return getSessionSummaryMemoryId(db, input.projectId, input.sessionId)!;
+  }).immediate();
 }
 
-function buildMemoryId(request: HandleSessionEndRequest): string {
-  return request.memoryId ?? `${request.sessionId}-summary`;
-}
+
+
 
 export function createSessionLifecycleService(deps: SessionLifecycleServiceDeps) {
   const summarizeLocal = deps.summarizeLocal ?? summarizeLocalSessionEvents;
@@ -280,7 +295,6 @@ export function createSessionLifecycleService(deps: SessionLifecycleServiceDeps)
     }
 
     const mode = resolveSummarizerMode(request.config);
-    const memoryId = buildMemoryId(request);
     // Extract from the same event text as the summarizer, before its line/token
     // caps. This remains deterministic even when cloud summaries are opted in.
     const factSource = events.map(event => ({ text: extractEventText(event), observedAt: event.created_at }));
@@ -304,8 +318,8 @@ export function createSessionLifecycleService(deps: SessionLifecycleServiceDeps)
           }),
           () => now().getTime(),
         );
-        storeSummaryMemory(deps.db, embeddingDimension, {
-          memoryId,
+        const memoryId = storeSummaryMemory(deps.db, embeddingDimension, {
+          memoryId: request.memoryId,
           projectId: request.projectId,
           sessionId: request.sessionId,
           sourceAdapter: request.sourceAdapter,
@@ -329,6 +343,7 @@ export function createSessionLifecycleService(deps: SessionLifecycleServiceDeps)
           memoryId,
         };
       } catch (cloudError) {
+        if (cloudError instanceof DomainError && cloudError.code === "CONFLICT") throw cloudError;
         const failureRecordId = createFailureId();
         insertSummarizationFailure(deps.db, {
           id: failureRecordId,
@@ -344,8 +359,8 @@ export function createSessionLifecycleService(deps: SessionLifecycleServiceDeps)
 
       try {
         const fallbackResult = await summarizeLocal(baseInput);
-        storeSummaryMemory(deps.db, embeddingDimension, {
-          memoryId,
+        const memoryId = storeSummaryMemory(deps.db, embeddingDimension, {
+          memoryId: request.memoryId,
           projectId: request.projectId,
           sessionId: request.sessionId,
           sourceAdapter: request.sourceAdapter,
@@ -373,6 +388,7 @@ export function createSessionLifecycleService(deps: SessionLifecycleServiceDeps)
           memoryId,
         };
       } catch (localError) {
+        if (localError instanceof DomainError && localError.code === "CONFLICT") throw localError;
         const failureRecordId = createFailureId();
         insertSummarizationFailure(deps.db, {
           id: failureRecordId,
@@ -403,8 +419,8 @@ export function createSessionLifecycleService(deps: SessionLifecycleServiceDeps)
 
     try {
       const localResult = await summarizeLocal(baseInput);
-      storeSummaryMemory(deps.db, embeddingDimension, {
-        memoryId,
+      const memoryId = storeSummaryMemory(deps.db, embeddingDimension, {
+        memoryId: request.memoryId,
         projectId: request.projectId,
         sessionId: request.sessionId,
         sourceAdapter: request.sourceAdapter,
@@ -425,6 +441,7 @@ export function createSessionLifecycleService(deps: SessionLifecycleServiceDeps)
         memoryId,
       };
     } catch (error) {
+      if (error instanceof DomainError && error.code === "CONFLICT") throw error;
       const failureRecordId = createFailureId();
       insertSummarizationFailure(deps.db, {
         id: failureRecordId,

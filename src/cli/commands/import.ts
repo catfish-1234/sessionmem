@@ -2,7 +2,10 @@ import { resolve } from "path";
 import { readFileSync } from "fs";
 import { listAllMemoryIds } from "../../core/storage/memoryRepo.js";
 import { createCliContext, type CliContext } from "../context.js";
-import { importMemoryRecordSchema } from "../../core/api/contracts.js";
+import {
+  importMemoryRecordSchema,
+  MAX_IMPORT_SIZE,
+} from "../../core/api/contracts.js";
 import type { z } from "zod";
 
 export async function importCommand(
@@ -70,27 +73,40 @@ export async function importCommand(
     return;
   }
 
-  const result = await context.service.call("importMemories", {
-    projectId: context.projectId,
-    // No explicit redactionEnabled here: the service resolves the effective
-    // value from ~/.sessionmem/config.json (override > config > default),
-    // so `sessionmem config set redactionEnabled false` governs the
-    // import write path too.
-    memories: validMemories,
-  });
+  let importedCount = 0;
+  let skippedCrossProject = 0;
+  let skippedExisting = 0;
+  let processedCount = 0;
 
-  if (!result.ok) {
-    console.error(result.error.message);
-    process.exit(1);
+  // No explicit redactionEnabled here: the service resolves the effective
+  // value from ~/.sessionmem/config.json (override > config > default), so
+  // `sessionmem config set redactionEnabled false` governs imports too.
+  for (let i = 0; i < validMemories.length; i += MAX_IMPORT_SIZE) {
+    const result = await context.service.call("importMemories", {
+      projectId: context.projectId,
+      memories: validMemories.slice(i, i + MAX_IMPORT_SIZE),
+    });
+    if (!result.ok) {
+      const partial =
+        processedCount > 0
+          ? `Import partially failed after processing ${processedCount} records (${importedCount} imported, ${skippedCrossProject} cross-project and ${skippedExisting} existing skipped): `
+          : "";
+      console.error(`${partial}${result.error.message}`);
+      process.exit(1);
+      return;
+    }
+    importedCount += result.imported;
+    skippedCrossProject += result.skippedCrossProject;
+    skippedExisting += result.skippedExisting;
+    processedCount += Math.min(MAX_IMPORT_SIZE, validMemories.length - i);
   }
 
-  const importedCount = result.imported;
   let suffix =
-    result.skippedCrossProject > 0
-      ? ` (${result.skippedCrossProject} skipped: id belongs to another project)`
+    skippedCrossProject > 0
+      ? ` (${skippedCrossProject} skipped: id belongs to another project)`
       : "";
-  if (result.skippedExisting > 0) {
-    suffix += ` (${result.skippedExisting} skipped: id already exists in this project)`;
+  if (skippedExisting > 0) {
+    suffix += ` (${skippedExisting} skipped: id already exists in this project)`;
   }
   if (invalidCount > 0) {
     suffix += ` (${invalidCount} invalid record(s) skipped)`;

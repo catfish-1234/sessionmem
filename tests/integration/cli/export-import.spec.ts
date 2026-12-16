@@ -163,6 +163,115 @@ describe("export/import round-trip", () => {
     }
   });
 
+  it("round-trips tags and expiry, accepts null metadata and legacy records, and skips invalid metadata", async () => {
+    ctx = await createTestCliContext();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const error = vi.spyOn(console, "error").mockImplementation(() => {});
+    const outPath = makeTempFile();
+    let freshDb: ReturnType<typeof openDb> | undefined;
+
+    try {
+      for (const memory of [
+        {
+          memoryId: "metadata-record",
+          sessionId: "s-metadata",
+          tags: ["review", "team"],
+          expiresAt: "2096-02-29T00:00:00.123Z",
+        },
+        {
+          memoryId: "null-metadata-record",
+          sessionId: "s-null-metadata",
+        },
+      ]) {
+        const result = await ctx.service.storeMemory({
+          ...memory,
+          projectId: ctx.projectId,
+          sourceAdapter: "test",
+          kind: "fact",
+          content: `content for ${memory.memoryId}`,
+          importance: 5,
+        });
+        expect(result.ok).toBe(true);
+      }
+
+      await exportCommand(outPath, ctx);
+      const records = JSON.parse(readFileSync(outPath, "utf8")) as Array<Record<string, unknown>>;
+      const tagged = records.find((record) => record.id === "metadata-record")!;
+      const legacy = records.find((record) => record.id === "null-metadata-record")!;
+      expect(tagged.tags).toEqual(["review", "team"]);
+      expect(tagged.expiresAt).toBe("2096-02-29T00:00:00.123Z");
+      expect(legacy.tags).toBeNull();
+      expect(legacy.expiresAt).toBeNull();
+
+      const legacyExport = { ...tagged, id: "legacy-export" };
+      delete legacyExport.tags;
+      delete legacyExport.expiresAt;
+      records.push(
+        { ...tagged, id: "invalid-tags", tags: ["x".repeat(51)] },
+        { ...tagged, id: "invalid-expiry", expiresAt: "not-a-timestamp" },
+        { ...tagged, id: "invalid-expiry-month", expiresAt: "2099-13-01T00:00:00Z" },
+        { ...tagged, id: "invalid-expiry-day", expiresAt: "2099-02-29T00:00:00Z" },
+        legacyExport,
+      );
+      writeFileSync(outPath, JSON.stringify(records), "utf8");
+
+      freshDb = openDb();
+      const freshService = createMemoryCoreService({ db: freshDb });
+      const freshCtx = { db: freshDb, service: freshService, projectId: "test-project", dbPath: ":memory:" };
+      await importCommand(outPath, {}, freshCtx);
+
+      expect(freshDb.prepare("SELECT tags, expires_at FROM memories WHERE id = ?").get("metadata-record")).toEqual({
+        tags: JSON.stringify(["review", "team"]),
+        expires_at: "2096-02-29T00:00:00.123Z",
+      });
+      expect(freshDb.prepare("SELECT tags, expires_at FROM memories WHERE id = ?").get("null-metadata-record")).toEqual({
+        tags: null,
+        expires_at: null,
+      });
+      expect(freshDb.prepare("SELECT tags, expires_at FROM memories WHERE id = 'legacy-export'").get()).toEqual({
+        tags: null,
+        expires_at: null,
+      });
+      expect(freshDb.prepare("SELECT id FROM memories WHERE id IN ('invalid-tags', 'invalid-expiry', 'invalid-expiry-month', 'invalid-expiry-day')").all()).toEqual([]);
+      expect(error.mock.calls.length).toBe(4);
+      expect(log.mock.calls.flat().join(" ")).toContain("4 invalid record(s) skipped");
+    } finally {
+      if (existsSync(outPath)) unlinkSync(outPath);
+      freshDb?.close();
+    }
+  });
+
+  it("imports a valid backup larger than one service batch through its final record", async () => {
+    ctx = await createTestCliContext();
+    const log = vi.spyOn(console, "log").mockImplementation(() => {});
+    const path = makeTempFile();
+
+    try {
+      await exportCommand(path, ctx);
+      const template = JSON.parse(readFileSync(path, "utf8"))[0] as Record<string, unknown>;
+      const total = 1001;
+      writeFileSync(
+        path,
+        JSON.stringify(Array.from({ length: total }, (_, index) => ({
+          ...template,
+          id: `large-import-${index}`,
+          sessionId: `large-session-${index}`,
+          content: `large import record ${index}`,
+        }))),
+        "utf8",
+      );
+
+      await importCommand(path, { merge: true }, ctx);
+
+      expect(ctx.db.prepare("SELECT id FROM memories WHERE id = ?").get(`large-import-${total - 1}`)).toEqual({
+        id: `large-import-${total - 1}`,
+      });
+      expect(log.mock.calls.flat().join(" ")).toContain(`Imported (merged) ${total} memories.`);
+    } finally {
+      if (existsSync(path)) unlinkSync(path);
+    }
+  });
+
   it("importCommand without --merge skips duplicate IDs and prints correct counts", async () => {
     ctx = await createTestCliContext();
     const logSpy = vi.spyOn(console, "log").mockImplementation(() => {});

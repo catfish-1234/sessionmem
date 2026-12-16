@@ -95,7 +95,7 @@ sessionmem retention prune --days 30
 
 ## One-time Redaction Scrub
 
-Normal memory writes do not recheck older memories, and session events (the raw tool and transcript payloads summaries are built from, kept until retention prunes them) carry the redaction of the version that ingested them. To check both after redaction coverage was expanded, run `redact-scan`. It previews changes by default:
+Normal writes do not recheck older memories or session events. Retention pruning does not delete session events, so their raw tool and transcript payloads can still contain secrets missed by an earlier version. Run `redact-scan` to check both memories and events. It previews changes by default:
 
 ```bash
 sessionmem redact-scan
