@@ -35,6 +35,26 @@ describe("optional local semantic retrieval", () => {
     } finally { db.close(); }
   });
 
+  it("applies requested tags before semantic top K and honors scope", async () => {
+    const db = openDb();
+    try {
+      const embedder: LocalSemanticEmbedder = { id: "tag-filter-v1", dimension: 2, embed: vi.fn(async text =>
+        text === "car" || text.startsWith("crowd-out") ? [1, 0] : [0.8, 0.6]) };
+      const service = createMemoryCoreService({ db, policyConfigPath: config(true), semanticEmbedder: embedder, now: () => now });
+      await service.storeMemory({ ...capture("tagged-in-scope", "eligible semantic evidence", "p"), importance: 1,
+        scope: "workspace", tags: ["keep"] });
+      db.prepare("UPDATE memories SET updated_at = '2020-01-01T00:00:00.000Z' WHERE id = 'tagged-in-scope'").run();
+      await service.storeMemory({ ...capture("tagged-out-of-scope", "crowd-out scoped evidence"), scope: "other", tags: ["keep"] });
+      for (let i = 0; i < 55; i++) {
+        await service.storeMemory({ ...capture(`wrong-tag-${i}`, `crowd-out ${i} evidence`), scope: "workspace", tags: ["skip"] });
+      }
+      const result = await service.retrieveMemories({
+        projectId: "p", query: "car", mode: "on-demand", limit: 1, tags: ["keep"], scope: "workspace",
+      });
+      expect(result.memories.map(memory => memory.id)).toEqual(["tagged-in-scope"]);
+    } finally { db.close(); }
+  });
+
   it("enforces project, expiry and supersession visibility for dense candidates", async () => {
     const db = openDb();
     try {

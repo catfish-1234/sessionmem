@@ -76,6 +76,80 @@ describe("session lifecycle summary pipeline", () => {
     db.close();
   });
 
+  it("uses separate automatic summary ids for projects sharing a session id", async () => {
+    const db = openDb();
+    const service = createMemoryCoreService({ db });
+    for (const projectId of ["project-a", "project-b"]) {
+      await service.ingestSessionEvents({
+        projectId,
+        sessionId: "shared-session",
+        events: [
+          { id: `${projectId}-event`, eventIndex: 0, eventType: "user_message", payloadJson: "{\"text\":\"hello\"}" },
+        ],
+      });
+    }
+    const request = (projectId: string) => ({
+      projectId,
+      sessionId: "shared-session",
+      sourceAdapter: "codex",
+      config: { autoSummarize: true, minimumEventThreshold: 1 },
+    });
+
+    const [first, concurrentReplay, second] = await Promise.all([
+      service.handleSessionEnd(request("project-a")),
+      service.handleSessionEnd(request("project-a")),
+      service.handleSessionEnd(request("project-b")),
+    ]);
+    expect(first.memoryId).toBe("shared-session-summary");
+    expect(concurrentReplay.memoryId).toBe(first.memoryId);
+    expect(second.memoryId).not.toBe(first.memoryId);
+
+    expect(
+      db.prepare("SELECT COUNT(*) AS count FROM memories WHERE session_id = ? AND kind = 'summary'")
+        .get("shared-session"),
+    ).toEqual({ count: 2 });
+    for (const result of [first, concurrentReplay, second]) {
+      expect(
+        db.prepare("SELECT id FROM memories WHERE project_id = ? AND id = ? AND kind = 'summary'")
+          .get(result === second ? "project-b" : "project-a", result.memoryId),
+      ).toEqual({ id: result.memoryId });
+    }
+    db.close();
+  });
+
+  it("automatic capture preserves an existing summary id from manual capture", async () => {
+    const db = openDb();
+    const service = createMemoryCoreService({ db });
+    await service.ingestSessionEvents({
+      projectId: "capture-project",
+      sessionId: "capture-session",
+      events: [
+        { id: "capture-event", eventIndex: 0, eventType: "user_message", payloadJson: "{\"text\":\"hello\"}" },
+      ],
+    });
+    await service.summarizeSessionToMemory({
+      memoryId: "manual-capture-summary",
+      projectId: "capture-project",
+      sessionId: "capture-session",
+      sourceAdapter: "codex",
+      summary: "Captured manually",
+      importance: 7,
+    });
+
+    const result = await service.handleSessionEnd({
+      projectId: "capture-project",
+      sessionId: "capture-session",
+      sourceAdapter: "codex",
+      config: { autoSummarize: true, minimumEventThreshold: 1 },
+    });
+    expect(result.memoryId).toBe("manual-capture-summary");
+    expect(
+      db.prepare("SELECT COUNT(*) AS count FROM memories WHERE project_id = ? AND session_id = ? AND kind = 'summary'")
+        .get("capture-project", "capture-session"),
+    ).toEqual({ count: 1 });
+    db.close();
+  });
+
   it("session_end returns skipped_threshold when events are below minimum", async () => {
     const db = openDb();
     const service = createMemoryCoreService({ db });

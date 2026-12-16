@@ -11,7 +11,10 @@ import {
   configFilePath,
   readPolicyConfig,
 } from "../../core/config/policyConfig.js";
-import { importMemoryRecordSchema } from "../../core/api/contracts.js";
+import {
+  importMemoryRecordSchema,
+  MAX_IMPORT_SIZE,
+} from "../../core/api/contracts.js";
 import type { z } from "zod";
 import { createCliContext, type CliContext } from "../context.js";
 
@@ -27,14 +30,6 @@ interface SyncOptions {
  * resilient pull semantics for unreadable/non-array files.
  */
 const MAX_TEAMMATE_FILE_BYTES = 10 * 1024 * 1024; // 10MB
-
-/**
- * `pullMemoriesRequestSchema` rejects any batch over MAX_IMPORT_SIZE (1000)
- * records, so accumulating every teammate's memories into one array would let a
- * large team blow the cap and discard the whole pull. Send in chunks of this
- * size instead.
- */
-const MAX_BATCH = 1000;
 
 /**
  * `sessionmem sync` — push a full snapshot of local project memories to the
@@ -166,10 +161,9 @@ export async function syncCommand(
   let pulledNew = 0;
   let pulledUpdated = 0;
 
-  // Split into batches of MAX_BATCH (1000) so a large team never trips
-  // pullMemoriesRequestSchema's max(MAX_IMPORT_SIZE) and discards the whole pull.
-  for (let i = 0; i < memories.length; i += MAX_BATCH) {
-    const batch = memories.slice(i, i + MAX_BATCH);
+  // Split batches to stay within pullMemoriesRequestSchema's shared cap.
+  for (let i = 0; i < memories.length; i += MAX_IMPORT_SIZE) {
+    const batch = memories.slice(i, i + MAX_IMPORT_SIZE);
     const pullRes = await context.service.call("pullMemories", {
       projectId: context.projectId,
       memories: batch,

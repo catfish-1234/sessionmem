@@ -50,6 +50,9 @@ interface PullRecord {
   originProjectId?: string;
   createdAt?: string;
   updatedAt?: string;
+  scope?: string | null;
+  tags?: string[] | null;
+  expiresAt?: string | null;
 }
 
 function record(overrides: Partial<PullRecord> & { id: string }): PullRecord {
@@ -187,6 +190,207 @@ describe("pullMemories merge semantics (TEAM-01)", () => {
       .get("lo") as { importance: number };
     expect(hi.importance).toBe(8);
     expect(lo.importance).toBe(8);
+  });
+
+  it("ignores stale snapshots except for maximum importance and accepts legacy updates", async () => {
+    const { db } = freshDb();
+    const service = createMemoryCoreService({
+      db,
+      username: "bob",
+      policyConfigPath: policyConfigWith(false),
+    });
+    await service.storeMemory({
+      memoryId: "stale",
+      projectId: "local",
+      sessionId: "s1",
+      sourceAdapter: "codex",
+      kind: "fact",
+      content: "New local content.",
+      importance: 8,
+    });
+    await service.storeMemory({
+      memoryId: "forward",
+      projectId: "local",
+      sessionId: "s1",
+      sourceAdapter: "codex",
+      kind: "fact",
+      content: "Old local content.",
+      importance: 3,
+    });
+    db.prepare(`
+      UPDATE memories SET updated_at = ?, tags = ?, expires_at = ?, scope = ?
+      WHERE id = ?
+    `).run("2025-01-02T00:00:00.000Z", '["local-tag"]',
+      "2099-01-01T00:00:00.000Z", "local-scope", "stale");
+    db.prepare("UPDATE memories SET updated_at = ? WHERE id = ?")
+      .run("2025-01-01T00:00:00.000Z", "forward");
+
+    await service.pullMemories({
+      projectId: "local",
+      memories: [
+        record({
+          id: "stale",
+          content: "Stale remote content.",
+          importance: 10,
+          tags: ["remote-tag"],
+          expiresAt: null,
+          scope: "remote-scope",
+          updatedAt: "2025-01-02T00:00:00.000Z",
+        }),
+        record({
+          id: "forward",
+          content: "Newer remote content.",
+          updatedAt: "2025-01-03T00:00:00.000Z",
+        }),
+      ],
+    });
+
+    const stale = db.prepare(`
+      SELECT content, importance, updated_at, tags, expires_at, scope
+      FROM memories WHERE id = ?
+    `).get("stale") as {
+      content: string; importance: number; updated_at: string;
+      tags: string; expires_at: string; scope: string;
+    };
+    expect(stale).toEqual({
+      content: "New local content.",
+      importance: 10,
+      updated_at: "2025-01-02T00:00:00.000Z",
+      tags: '["local-tag"]',
+      expires_at: "2099-01-01T00:00:00.000Z",
+      scope: "local-scope",
+    });
+    const forward = db.prepare("SELECT content FROM memories WHERE id = ?")
+      .get("forward") as { content: string };
+    expect(forward.content).toBe("Newer remote content.");
+
+    await service.pullMemories({
+      projectId: "local",
+      memories: [record({ id: "forward", content: "Legacy update without timestamp." })],
+    });
+    expect((db.prepare("SELECT content FROM memories WHERE id = ?").get("forward") as { content: string }).content)
+      .toBe("Legacy update without timestamp.");
+  });
+
+  it("accepts newer ordinary kind changes but rejects stale reverse changes", async () => {
+    const { db } = freshDb();
+    const service = createMemoryCoreService({
+      db,
+      username: "bob",
+      policyConfigPath: policyConfigWith(false),
+    });
+    await service.storeMemory({
+      memoryId: "kind-change",
+      projectId: "local",
+      sessionId: "s1",
+      sourceAdapter: "codex",
+      kind: "fact",
+      content: "Original fact.",
+      importance: 8,
+    });
+    db.prepare("UPDATE memories SET updated_at = ? WHERE id = ?")
+      .run("2025-01-01T00:00:00.000Z", "kind-change");
+
+    await service.pullMemories({
+      projectId: "local",
+      memories: [
+        record({
+          id: "kind-change",
+          kind: "warning",
+          content: "Newer warning content.",
+          importance: 6,
+          tags: ["warning-tag"],
+          updatedAt: "2025-01-02T00:00:00.000Z",
+        }),
+      ],
+    });
+    await service.pullMemories({
+      projectId: "local",
+      memories: [
+        record({
+          id: "kind-change",
+          kind: "fact",
+          content: "Stale reverse content.",
+          tags: ["stale-tag"],
+          updatedAt: "2025-01-01T12:00:00.000Z",
+        }),
+      ],
+    });
+
+    expect(db.prepare(`
+      SELECT kind, content, importance, tags, updated_at FROM memories WHERE id = ?
+    `).get("kind-change")).toEqual({
+      kind: "warning",
+      content: "Newer warning content.",
+      importance: 8,
+      tags: '["warning-tag"]',
+      updated_at: "2025-01-02T00:00:00.000Z",
+    });
+  });
+
+  it("maps alternate summary IDs to the existing local summary without capturing other rows", async () => {
+    const { db } = freshDb();
+    const service = createMemoryCoreService({
+      db,
+      username: "bob",
+      policyConfigPath: policyConfigWith(false),
+    });
+    await service.storeMemory({
+      memoryId: "local-summary",
+      projectId: "local",
+      sessionId: "summary-session",
+      sourceAdapter: "codex",
+      kind: "summary",
+      content: "Original summary.",
+      importance: 5,
+    });
+    await service.storeMemory({
+      memoryId: "unrelated",
+      projectId: "local",
+      sessionId: "summary-session",
+      sourceAdapter: "codex",
+      kind: "fact",
+      content: "Unrelated local fact.",
+      importance: 5,
+    });
+
+    const imported = await service.importMemories({
+      projectId: "local",
+      redactionEnabled: false,
+      memories: [record({
+        id: "imported-summary",
+        sessionId: "summary-session",
+        kind: "summary",
+      })],
+    });
+    expect(imported).toMatchObject({ imported: 0, skippedExisting: 1 });
+
+    const pulled = await service.pullMemories({
+      projectId: "local",
+      memories: [
+        record({
+          id: "remote-summary",
+          sessionId: "summary-session",
+          kind: "summary",
+          content: "Updated summary.",
+        }),
+        record({
+          id: "unrelated",
+          sessionId: "summary-session",
+          content: "Updated unrelated fact.",
+        }),
+      ],
+    });
+    expect(pulled).toMatchObject({ pulledNew: 0, pulledUpdated: 2 });
+    expect((db.prepare("SELECT content FROM memories WHERE id = ?").get("local-summary") as { content: string }).content)
+      .toBe("Updated summary.");
+    expect((db.prepare("SELECT content, kind FROM memories WHERE id = ?").get("unrelated") as {
+      content: string; kind: string;
+    })).toEqual({ content: "Updated unrelated fact.", kind: "fact" });
+    expect(db.prepare("SELECT id FROM memories WHERE id IN (?, ?) ORDER BY id")
+      .all("remote-summary", "imported-summary")).toEqual([]);
+
+    db.close();
   });
 
   it("re-redacts incoming content on pull regardless of teammate setting (D-12)", async () => {

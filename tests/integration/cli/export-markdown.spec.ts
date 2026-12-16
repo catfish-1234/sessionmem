@@ -53,6 +53,42 @@ describe("export --format markdown", () => {
     expect(existsSync(expected)).toBe(true);
   });
 
+  it("includes expired memories only when requested, scoped to the project and importance filter", async () => {
+    ctx = await createTestCliContext();
+    vi.spyOn(console, "log").mockImplementation(() => {});
+    const expiry = "2000-01-01T00:00:00.000Z";
+    for (const [memoryId, projectId, content, importance] of [
+      ["expired-important", ctx.projectId, "expired important note", 8],
+      ["expired-low", ctx.projectId, "expired low note", 2],
+      ["other-project-expired", "other-project", "other project note", 9],
+    ] as const) {
+      await ctx.service.storeMemory({
+        memoryId,
+        projectId,
+        sessionId: "session",
+        sourceAdapter: "test",
+        kind: "fact",
+        content,
+        importance,
+        expiresAt: expiry,
+      });
+    }
+
+    const defaultPath = join(testHome.path, "default.md");
+    await exportCommand(defaultPath, ctx);
+    const defaultText = readFileSync(defaultPath, "utf8");
+    expect(defaultText).not.toContain("expired important note");
+    expect(defaultText).not.toContain("expired low note");
+    expect(defaultText).not.toContain("other project note");
+
+    const includedPath = join(testHome.path, "included.md");
+    await exportCommand(includedPath, ctx, { includeExpired: true, minImportance: "5" });
+    const includedText = readFileSync(includedPath, "utf8");
+    expect(includedText).toContain("expired important note");
+    expect(includedText).not.toContain("expired low note");
+    expect(includedText).not.toContain("other project note");
+  });
+
   it("refuses markdown-only filters on the complete JSON export, and bad values", async () => {
     ctx = await createTestCliContext();
     const errors: string[] = [];
