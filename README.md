@@ -8,6 +8,7 @@
   <a href="https://www.npmjs.com/package/sessionmem"><img src="https://img.shields.io/npm/v/sessionmem.svg" alt="npm version"></a>
   <a href="https://www.npmjs.com/package/sessionmem"><img src="https://img.shields.io/npm/dm/sessionmem.svg" alt="npm downloads"></a>
   <a href="https://github.com/catfish-1234/sessionmem/blob/main/LICENSE"><img src="https://img.shields.io/badge/License-MIT-yellow.svg" alt="License: MIT"></a>
+  <a href="https://www.tensorblock.co/mcp/servers/github-catfish-1234-sessionmem-614bf7e8"><img src="https://mcp-index.tensorblock.co/v1/servers/github-catfish-1234-sessionmem-614bf7e8/badge.svg" alt="Indexed on TensorBlock MCP Index" /></a>
 </p>
 
 <p align="center">
